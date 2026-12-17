@@ -196,4 +196,7 @@
 .edit-popup h4 { margin: 0; color: white; }
 .edit-popup-options { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
 .edit-opt-btn { background: #333; border: 1px solid #555; color: white; padding: 8px 16px; border-radius: 4px; cursor: pointer; }
-.edit-opt-btn:hover { background: #ff9800; border-color: #ff9800; color: black; }
+.edit-opt-btn:not(:disabled):hover { background: #ff9800; border-color: #ff9800; color: black; }
+.dice-ruling-edit { max-width: 100%; color: #bcc7d2; }
+.dice-ruling-edit summary { cursor: pointer; text-align: center; }
+.dice-ruling-edit .edit-popup-options { margin-top: .5rem; }

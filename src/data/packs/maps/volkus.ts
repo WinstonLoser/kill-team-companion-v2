@@ -16,7 +16,7 @@ const accessory = (id: string, box: Rect): TerrainFeature => ({ id, kind: 'COVER
 const footprint = (id: string, label: string, kind: 'stronghold' | 'ruin', box: Rect) => ({ id, label, kind, polygon: polygon(box) })
 // 高台平面仅在大件地形上标示；小废墟/瓦砾没有可站立的上层。
 // 沃库斯实体地形约为：要塞首层 3"，大型废墟上层 3.5"。
-const platform = (id: string, label: string, box: Rect, height: number) => ({ id: `${id}-upper`, label, pieceId: id, height, targetingHeight: 'CD'.includes(id) ? 3 : height, polygon: polygon(box) })
+const platform = (id: string, label: string, box: Rect, height: number) => ({ id: `${id}-upper`, label, pieceId: id, height, targetingHeight: 'CD'.includes(id) ? 3 : height, ceiling: true, polygon: polygon(box) })
 
 const dropZones = {
   a: polygon([0, 0, 3, 22]),

@@ -1,6 +1,8 @@
 import type { Side } from '../../state/matchStore'
 import { ACTION_AP, type ActionType, type Order } from '../../state/turnStateMachine'
 
+export type AttackChoice = 'SHOOT' | 'FIGHT' | 'DOOR_FIGHT'
+
 // 行动指挥区：激活 → 选命令（交战/隐匿）→ 行动菜单（AP 预算）→ 结束激活。
 // 纯展示 + 回调：合法性 canDo 由 PlayView 用 checkAction 预算后传入。
 const MOVE_ACTIONS: { a: ActionType; label: string }[] = [
@@ -9,9 +11,10 @@ const MOVE_ACTIONS: { a: ActionType; label: string }[] = [
   { a: 'FALL_BACK', label: '后撤' },
   { a: 'CHARGE', label: '冲锋' },
 ]
-const ATTACK_ACTIONS: { a: ActionType; label: string; k: 'SHOOT' | 'FIGHT' }[] = [
+const ATTACK_ACTIONS: { a: ActionType; label: string; k: AttackChoice }[] = [
   { a: 'SHOOT', label: '射击', k: 'SHOOT' },
   { a: 'FIGHT', label: '近战', k: 'FIGHT' },
+  { a: 'FIGHT', label: '隔门近战', k: 'DOOR_FIGHT' },
 ]
 
 export function ActionBar({
@@ -21,6 +24,8 @@ export function ActionBar({
   apl,
   apUsed,
   canDo,
+  canDoorFight = false,
+  onPickDoorFight,
   actionCosts = ACTION_AP,
   pendingMove,
   pendingAttack,
@@ -46,9 +51,10 @@ export function ActionBar({
   apl: number
   apUsed: number
   canDo: Record<ActionType, boolean>
+  canDoorFight?: boolean
   actionCosts?: Record<ActionType,number>
   pendingMove: ActionType | null
-  pendingAttack: 'SHOOT' | 'FIGHT' | null
+  pendingAttack: AttackChoice | null
   hasLastShot: boolean
   canUndoAction: boolean
   movePreview?: boolean
@@ -57,7 +63,8 @@ export function ActionBar({
   onPickMove: (a: ActionType) => void
   onConfirmMove?: () => void
   onCancelMove?: () => void
-  onPickAttack: (k: 'SHOOT' | 'FIGHT') => void
+  onPickAttack: (k: Exclude<AttackChoice, 'DOOR_FIGHT'>) => void
+  onPickDoorFight?: () => void
   onUndoAction: () => void
   onEndActivation: () => void
   onEndTP: () => void
@@ -127,12 +134,12 @@ export function ActionBar({
                 {label}<span className="chip-ap">{actionCosts[a]}</span>
               </button>
             ))}
-            {ATTACK_ACTIONS.map(({ a, label, k }) => (
+            {ATTACK_ACTIONS.filter(({ k }) => k !== 'DOOR_FIGHT' || canDoorFight).map(({ a, label, k }) => (
               <button
-                key={a}
+                key={k}
                 className={`action-chip ${pendingAttack === k ? 'armed atk' : ''}`}
-                disabled={!canDo[a]}
-                onClick={() => onPickAttack(k)}
+                disabled={k === 'DOOR_FIGHT' ? !canDoorFight : !canDo[a]}
+                onClick={() => k === 'DOOR_FIGHT' ? onPickDoorFight?.() : onPickAttack(k)}
                 title={`${label}（${actionCosts[a]}AP）`}
                 style={{
                   borderColor: pendingAttack === k ? themeColor : (themeColor ? themeColor.replace('rgb', 'rgba').replace(')', ', 0.3)') : undefined),

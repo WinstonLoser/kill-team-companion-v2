@@ -42,7 +42,7 @@ describe('武器配置审计修正', () => {
     expect(getWeaponRuleDescription('Shock', 'zh')).toContain('首次使用关键成功出击')
     expect(ruleZh('Torrent 2"')).toBe('洪流 2″')
     expect(playerRulingRules(['Piercing 1', 'Heavy (Dash only)', 'Torrent 2"', 'Hot']))
-      .toEqual(['洪流 2″', '过热'])
+      .toEqual([])
   })
 })
 

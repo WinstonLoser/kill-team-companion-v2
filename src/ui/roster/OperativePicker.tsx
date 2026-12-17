@@ -4,6 +4,7 @@ import { isChapterVeteran, personalAbilities, psychicRangedWeapons, rosterOption
 import '../../styles/roster-builder.css'
 import type { FactionPack, Operative, Weapon } from '../../rules'
 import { fmtWeapon } from '../weaponDisplay'
+import { factionVisual } from '../visual/factionVisuals'
 
 /** 默认装备配置：每个 loadout 槽取首个 option 的武器。 */
 
@@ -107,6 +108,7 @@ export function OperativePicker({
   onChange: (next: { operativeIds: string[]; loadout: Record<string, string[]>; perOperativeMarks?: Record<string, string>; personalAbilityIds?: Record<string, string[]>; personalTactics?: Record<string, string>; boonWeaponTargets?: Record<string, string> }) => void
 }) {
   const [filter, setFilter] = useState<'all' | 'selected'>('all')
+  const [focusedOperative, setFocusedOperative] = useState<string | null>(null)
   const [statusMenu, setStatusMenu] = useState<string | null>(null)
   const displayName = (name: string) => name.split(' / ').at(-1) ?? name
   const except = new Set(pack.buildConstraints?.maxPerTypeExcept ?? [])
@@ -216,27 +218,40 @@ export function OperativePicker({
     onChange({ operativeIds, loadout: { ...loadout, [key]: selected }, boonWeaponTargets: targets })
   }
 
-  // 点数制建队（次元密会）：显示已用点数
+  const visibleOperatives = ordered.filter(op => filter === 'all' || countOf(op.operativeId) > 0)
+  const dossier = visibleOperatives.find(op => op.operativeId === focusedOperative) ?? visibleOperatives[0]
+  const emblem = factionVisual(pack.faction.id).iconUrl
   return (
     <section className="operative-picker roster-builder">
       <header className="builder-heading">
-        <div><span className="builder-eyebrow">OPERATIVE SELECTION</span><h3>组建你的杀戮小队</h3><p>{personalRulesEnabled ? '选择成员，展开卡片配置武器；额外能力只给本局需要的特工选。' : '选择成员，展开卡片配置武器。'}</p></div>
+        <div className="dossier-heading">{emblem && <img src={emblem} alt="" />}<div><h3>特工档案</h3><p>选择特工查看档案，使用入队按钮调整小队。</p></div></div>
         <div className="builder-count" aria-live="polite"><strong>{operativeIds.length}<small>{sp ? ' 名' : ` / ${maxTotal}`}</small></strong><span>已入队{atCapacity ? ' · 人数已满' : atPointCapacity ? ' · 点数已满' : ''}</span>{sp && pointsCap !== undefined && <span>点数 {totalPoints} / {pointsCap}</span>}</div>
       </header>
       <div className="builder-toolbar" aria-label="特工筛选">
         <button aria-pressed={filter === 'all'} onClick={() => setFilter('all')}>全部特工 · {ordered.length} 类</button>
         <button aria-pressed={filter === 'selected'} onClick={() => setFilter('selected')}>已入队 · {operativeIds.length} 名</button>
-        <span>金色边框表示已入队</span>
       </div>
       {filter === 'selected' && operativeIds.length === 0 && <p className="builder-empty">小队还没有成员。切换到「全部特工」开始选择。</p>}
-      <div className="builder-grid">
-        {ordered.filter(op => filter === 'all' || countOf(op.operativeId) > 0).map(op => {
+      {dossier && <div className="dossier-layout">
+        <div className="dossier-index" aria-label="特工列表">
+          {visibleOperatives.map(op => {
+            const count = countOf(op.operativeId)
+            return <button type="button" key={op.operativeId} aria-pressed={dossier.operativeId === op.operativeId} onClick={() => setFocusedOperative(op.operativeId)}>
+              <img src={getAvatarUrl(pack.faction.id, op.operativeId)} alt="" loading="lazy" onError={e => { e.currentTarget.style.visibility = 'hidden' }} />
+              <span>{displayName(op.name)}</span>{count > 0 && <b aria-label={`已入队 ${count} 名`}>{count > 1 ? `×${count}` : '✓'}</b>}
+            </button>
+          })}
+        </div>
+        <div className="builder-grid dossier-card-slot">
+        {[dossier].map(op => {
           const isLeader = leaders.has(op.operativeId)
           const isRepeatable = maxPerType(op.operativeId) > 1
           const count = countOf(op.operativeId)
           const name = displayName(op.name)
           const canAdd = !atCapacity && count < maxPerType(op.operativeId) && (pointsCap === undefined || totalPoints + (costs[op.operativeId] ?? 1) <= pointsCap)
           const canChooseLeader = operativeIds.some(id => leaders.has(id)) || canAdd
+          const firstSlot = getInstances(op.operativeId)[0]
+          const previewWeapons = (firstSlot ? loadout[firstSlot.key] : undefined) ?? defaultLoadoutFor(pack, op.operativeId)
           return <article key={op.operativeId} data-faction={pack.faction.id} className={`recruit-card ${count ? 'recruited' : ''}`} aria-label={name}>
             <div className="recruit-portrait">
               <div className="recruit-art-fallback" aria-hidden="true"><span>KT</span><small>{name}</small></div>
@@ -253,16 +268,24 @@ export function OperativePicker({
               </div>
               <div className="recruit-title"><small>{op.name.includes(' / ') ? op.name.split(' / ')[0] : 'KILL TEAM OPERATIVE'}</small><h4>{name}</h4></div>
             </div>
+            <div className="dossier-details">
             <dl className="recruit-stats">
+              <div><dt>耐伤</dt><dd>{op.stats.wounds}<small> W</small></dd></div>
               <div><dt>行动点</dt><dd>{op.stats.apl}<small> APL</small></dd></div>
               <div><dt>移动</dt><dd>{op.stats.move}<small>″</small></dd></div>
               <div><dt>豁免</dt><dd>{op.stats.save}<small>+</small></dd></div>
-              <div><dt>耐伤</dt><dd>{op.stats.wounds}<small> W</small></dd></div>
             </dl>
             <div className="recruit-body">
               <p className="recruit-count-note">{isLeader ? '每队 1 名队长' : sp && isRepeatable ? `已选 ${count} 名 · 每名 ${costs[op.operativeId] ?? 1} 点` : `已选 ${count} / ${maxPerType(op.operativeId)}`}{isRepeatable && count > 0 ? ' · 右上角 ＋1 增员，点「已入队」选择退出成员' : ''}</p>
               {isRepeatable && count > 1 && statusMenu === op.operativeId && <div className="recruit-member-menu" role="group" aria-label={`${name} 已入队成员`}><strong>选择要退出的成员</strong>{getInstances(op.operativeId).map(({ key, instance }) => <button type="button" key={key} onClick={() => { removeInstance(op.operativeId, instance); setStatusMenu(null) }}>成员 {String(instance + 1).padStart(2, '0')} · ✓ 已入队</button>)}</div>}
-              {!count && <div className="recruit-preview"><span>默认武器</span>{defaultLoadoutFor(pack, op.operativeId).map(wid => <small key={wid}>{displayName(pack.weapons.find(w => w.weaponId === wid)?.name ?? wid)}</small>)}</div>}
+              <div className="dossier-weapons" aria-label={count ? '武器速览' : '默认武器'}>
+                {(['RANGED', 'MELEE'] as const).map(kind => {
+                  const weapons = previewWeapons.flatMap(id => pack.weapons.filter(w => w.weaponId === id && w.kind === kind))
+                  return <section key={kind}><h5>{kind === 'RANGED' ? '远程' : '近战'}</h5><div>
+                    {weapons.length ? weapons.map(w => <div key={w.weaponId}><span>{displayName(w.name)}</span><b>{w.profile.hit}+</b></div>) : <span>无</span>}
+                  </div></section>
+                })}
+              </div>
               {getInstances(op.operativeId).map(({ key, instance }) => {
                 const myLoadout = loadout[key] ?? []
                 const equipped = myLoadout.flatMap(wid => { const weapon = pack.weapons.find(w => w.weaponId === wid); return weapon ? [weapon] : [] })
@@ -314,9 +337,11 @@ export function OperativePicker({
                 </div>
               })}
             </div>
+            </div>
           </article>
         })}
-      </div>
+        </div>
+      </div>}
     </section>
   )
 }

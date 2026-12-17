@@ -1,12 +1,16 @@
 import { applyUnitRules, isAstartes } from '../rules/unitRules'
 import { create, type UseBoundStore, type StoreApi } from 'zustand'
 import type { Point, TerrainFeature, OperativePlacement, Board as BoardT } from '../geometry'
-import { losFinding, engagementFinding, validateTarget, coverFinding, coverTerrainClass, targetingHeight } from '../geometry'
-import type { ObjectiveMarker, MapPack, DeploymentMode } from '../data/maps'
+import { losFinding, operativeVisibility, engagementFinding, rangeFinding, validateTarget, coverFinding, coverTerrainClass, targetingHeight, distanceToPolygon, pointInPolygon } from '../geometry'
+import { acrossAccessPoint, doorFightReach } from '../geometry/doorFight'
+import { createPlanarReachability, type PlanarRoute } from '../geometry/planarMove'
+import { heightModeFor, rulesModeLabel, type ObjectiveMarker, type MapPack, type DeploymentMode, type RulesMode, type HeightMode } from '../data/maps'
+import { CRIT_OPS_2026, emptyMissionScores, SCORE_CATEGORIES, TAC_OP_TYPES, type Mission2026, type MissionScore, type ScoreCategory } from '../data/approvedOps2026'
 import { createInitialTurnState, turnReducer, type TurnState, effectiveApl, effectiveMove, canDoAction, ACTION_AP, type ActionType } from './turnStateMachine'
 import { runShooting, runMelee, buildShootingLog, buildMeleeLog, type ResolutionLog } from '../engine'
+import { withAttachedRules } from '../engine/weaponResolver'
 import { rollbackTo as logRollbackTo, stepBack as logStepBack } from '../engine'
-import { ElectronicDiceSource, hashSeed, type DiceSource } from '../dice'
+import { ElectronicDiceSource, hashSeed, type DiceRoll, type DiceSource } from '../dice'
 import type { FactionPack, Effect, OperativeStats, WeaponProfile, Operative, Weapon } from '../rules'
 import type { PredicateContext } from '../rules/predicates'
 import { resolveActivationEffects } from './activationResolver'
@@ -20,7 +24,7 @@ const MATCH_PACK: FactionPack = ALL_PACKS[0]!
 
 /** 行动中文名（日志/UI 用）。 */
 const ACTION_LABEL_ZH: Record<ActionType, string> = {
-  MOVE: '转移', DASH: '冲刺', FALL_BACK: '后撤', CHARGE: '冲锋', SHOOT: '射击', FIGHT: '近战',
+  MOVE: '转移', DASH: '冲刺', FALL_BACK: '后撤', CHARGE: '冲锋', SHOOT: '射击', FIGHT: '近战', OPERATE_HATCH: '操作舱门', BREACH: '突破墙体', MISSION: '任务动作',
 }
 // 多阵营注册表：统一来自 src/data/packs/index.ts，按 faction.id / opId 解析。
 const PACKS: FactionPack[] = ALL_PACKS
@@ -34,27 +38,57 @@ export function weaponOfPack(pack: FactionPack, kind: 'RANGED' | 'MELEE') {
   return pack.weapons.find((w) => w.kind === kind)
 }
 export function combatWeapon(uid: string, kind: 'RANGED' | 'MELEE'): Weapon | undefined {
+  const s = useMatchStore.getState()
   const data = getMatchOperativeData(uid)
-  return data?.weapons.find(w => w.kind === kind && w.weaponId === data.token.chosenWeapons?.[kind]) ?? data?.weapons.find(w => w.kind === kind)
+  const weapon = data?.weapons.find(w => w.kind === kind && w.weaponId === data.token.chosenWeapons?.[kind]) ?? data?.weapons.find(w => w.kind === kind)
+  if (!weapon || kind !== 'RANGED' || s.rulesMode !== 'full' || s.mapPack?.approvedOps2026?.killzone !== 'tomb-world') return weapon
+  const rules = weapon.profile.weaponRules
+  if (!rules.some(rule => /^(?:Blast|Torrent)\s+\d|^\d+(?:\.\d+)?[″"]\s+Devastating\s+\d/i.test(rule))) return weapon
+  const lethal = Math.min(5, ...rules.map(rule => Number(/^Lethal\s+([2-6])/i.exec(rule)?.[1] ?? 6)))
+  weapon.profile.weaponRules = [...rules.filter(rule => !/^Lethal\s+/i.test(rule)), `Lethal ${lethal}+`]
+  return weapon
 }
 export function vantageBonus(attackerUid: string, targetUid: string): number {
   const s = useMatchStore.getState()
-  if (s.heightMode !== 'elevation') return 0
+  if (matchHeightMode(s) !== 'elevation') return 0
   const attacker = s.tokens.find(t => t.uid === attackerUid)
   const defender = s.tokens.find(t => t.uid === targetUid)
   if (!attacker || !defender) return 0
   return Math.max(0, Math.min(2, Math.floor(((attacker.height ?? 0) - (defender.height ?? 0)) / 2)))
 }
 /** 未启用高低差时，几何引擎只接收平面地形与零高度棋子。 */
-export function geometryBoard(map: MapPack, mode: HeightMode, operatives: OperativePlacement[] = []): BoardT {
-  if (mode === 'elevation') return { terrain: map.terrain, platforms: map.platforms, operatives }
+export function geometryBoard(map: MapPack, mode: HeightMode, operatives: OperativePlacement[] = [], rules: RulesMode = 'lite'): BoardT {
+  const zone = map.approvedOps2026?.killzone
+  const doorsTransparentForControl = zone === 'volkus' || zone === 'armageddon' || map.mapId.startsWith('volkus-')
+  const searchlights = rules === 'full' && zone === 'armageddon' ? map.searchlights : undefined
+  const wallDistances = rules === 'full' && zone === 'tomb-world'
+  if (mode === 'elevation') return { terrain: map.terrain, platforms: map.platforms, operatives, doorsTransparentForControl, searchlights, wallDistances }
   return {
-    terrain: map.terrain.map(({ bottom: _bottom, top: _top, ...feature }) => feature),
+    doorsTransparentForControl,
+    wallDistances,
+    searchlights: searchlights?.map(light => ({ ...light, height: 1.25 })),
+    terrain: map.terrain.map(({ bottom: _bottom, top: _top, barred, ...feature }) => ({ ...feature, barred: rules === 'full' ? barred : undefined })),
     operatives: operatives.map(op => ({ ...op, height: 0 })),
   }
 }
 export function geometryPlacement(token: MatchToken, mode: HeightMode): OperativePlacement {
   return { operativeId: token.uid, pos: token.pos, baseRadius: token.baseRadius, height: mode === 'elevation' ? token.height : 0 }
+}
+
+/** Use the same control-range check for movement endpoints and melee previews. */
+export function tokensInControlRange(a: MatchToken, b: MatchToken, map: MapPack, mode: HeightMode, rules: RulesMode = 'lite', operatives: OperativePlacement[] = []): boolean {
+  const from = geometryPlacement(a, mode)
+  const to = geometryPlacement(b, mode)
+  if (!engagementFinding(from, to, true).finalValue) return false
+  const board = geometryBoard(map, mode, operatives, rules)
+  const terrain = board.doorsTransparentForControl ? board.terrain.filter(feature => !feature.isDoor) : board.terrain
+  const visible = (origin: OperativePlacement, target: OperativePlacement) => operativeVisibility(origin, target, { ...board, terrain }, false).finalValue
+  return visible(from, to) || visible(to, from)
+}
+
+function currentGeometryBoard(match: MatchState, map: MapPack): BoardT {
+  const mode = matchHeightMode(match)
+  return geometryBoard(map, mode, match.tokens.filter(token => token.alive && token.placed).map(token => geometryPlacement(token, mode)), match.rulesMode)
 }
 export function attackCoverType(attackerUid: string, targetUid: string): 'LIGHT' | 'HEAVY' | 'NONE' {
   const s = useMatchStore.getState()
@@ -63,10 +97,10 @@ export function attackCoverType(attackerUid: string, targetUid: string): 'LIGHT'
   const target = s.tokens.find(t => t.uid === targetUid)
   const attacker = s.tokens.find(t => t.uid === attackerUid)
   if (!target || !s.mapPack) return 'NONE'
-  const board = geometryBoard(s.mapPack, s.heightMode)
+  const board = currentGeometryBoard(s, s.mapPack)
   return coverTerrainClass(target.pos, board, attacker?.pos, target.baseRadius,
-    attacker && s.heightMode === 'elevation' ? targetingHeight(geometryPlacement(attacker, s.heightMode), board) : 0,
-    s.heightMode === 'elevation' ? targetingHeight(geometryPlacement(target, s.heightMode), board) : 0)
+    attacker && matchHeightMode(s) === 'elevation' ? targetingHeight(geometryPlacement(attacker, matchHeightMode(s)), board) : 0,
+    matchHeightMode(s) === 'elevation' ? targetingHeight(geometryPlacement(target, matchHeightMode(s)), board) : 0)
 }
 function heavyMoveRule(weapon: Weapon | undefined): 'DASH' | 'MOVE' | 'NONE' | undefined {
   const rule = weapon?.profile.weaponRules.find(item => /^Heavy(?:\s|$)/i.test(item))
@@ -169,8 +203,33 @@ function grantedMarkersOf(log: ResolutionLog | null): { marker: string; target: 
 
 export type Phase = 'map-select' | 'deploy' | 'strategy' | 'play' | 'ended'
 export type Side = 'a' | 'b'
+export type AttackKind = 'SHOOT' | 'MELEE' | 'DOOR_FIGHT'
+
+interface CommandReroll {
+  attackerUid: string
+  targetUid: string
+  pool: 'attacker' | 'defender'
+  dieIndex: number
+  from: DiceRoll['nat']
+  to: DiceRoll['nat']
+}
+
+interface CommandRerollReceipt {
+  side: Side
+  targetUid: string
+  pool: CommandReroll['pool']
+  dieIndex: number
+}
+export interface ShotTerrain {
+  coverType: 'LIGHT' | 'HEAVY' | 'NONE'
+  obscured: boolean
+}
 export type DiceSourceKind = 'electronic' | 'manual'
-export type HeightMode = 'uniform' | 'elevation'
+export type { HeightMode } from '../data/maps'
+
+export function matchHeightMode(match: { rulesMode: RulesMode; mapPack: MapPack | null; maplessMode?: boolean }): HeightMode {
+  return match.maplessMode ? 'uniform' : heightModeFor(match.rulesMode, match.mapPack)
+}
 
 export interface MatchToken {
   uid: string
@@ -186,6 +245,7 @@ export interface MatchToken {
   wounds: number
   maxWounds: number // 起始耐伤（受创阈值视觉用，1.15 T4）
   markers: string[] // 指示物（POISON/FLY_CLOUD 等；GRANT_MARKER 经 confirm 应用，谓词 targetHasMarker 读）
+  breachedApl?: boolean
   alive: boolean
   placed: boolean
   /** 命令（部署即隐匿 D-部署规则；激活时再选交战/隐匿）。 */
@@ -219,10 +279,11 @@ export interface ActiveEffect {
 
 /** D3：会话内全局回退快照（确认伤亡 / 计分前各存一份，"回滚到此"恢复棋盘+VP+回合）。 */
 export interface Snapshot {
-  flow?: Pick<MatchState, "phase" | "initiative" | "strategyTurn" | "strategyPasses" | "activeStratagems" | "usedPloys" | "reactionUid" | "reacted" | "previousInitiative" | "winner">
+  flow?: Pick<MatchState, "phase" | "initiative" | "strategyTurn" | "strategyPasses" | "activeStratagems" | "usedPloys" | "reactionUid" | "reacted" | "previousInitiative" | "winner" | "missionScores">
   id: number
   label: string
   tokens: MatchToken[]
+  mapPack?: MapPack | null
   vp: { a: number; b: number }
   turn: TurnState
   activeEffects: Record<string, ActiveEffect[]>
@@ -236,10 +297,17 @@ export interface LastShot {
   attackerUid: string
   kind: 'SHOOT' | 'MELEE'
   attackerWoundsDealt?: number
+  overheat?: { hit: number; roll: number | null }
+  continuation?: boolean
+  continues?: boolean
   atkNats?: number[]
   defNats?: number[]
   atkRolls?: { nat: number, grade: 'FAIL' | 'NORMAL' | 'CRITICAL' | string }[]
   defRolls?: { nat: number, grade: 'FAIL' | 'NORMAL' | 'CRITICAL' | string }[]
+}
+
+export function overheatDamage(overheat: LastShot['overheat']): number {
+  return overheat && overheat.roll !== null && overheat.roll < overheat.hit ? 2 * overheat.roll : 0
 }
 
 /** 几何 finding 翻转覆盖键：`${attackerUid}>${targetUid}>${kind}`。 */
@@ -251,7 +319,9 @@ interface MatchState {
   phase: Phase
   mapPack: MapPack | null
   /** 地图高度裁定：统一高度或按特工当前位置计算高差。 */
-  heightMode: HeightMode
+  rulesMode: RulesMode
+  mission: Mission2026 | null
+  missionScores: Record<Side, MissionScore>
   deploymentMode: DeploymentMode
   customTerrain: TerrainFeature[] // 自定义板会话内（D-20）
   tokens: MatchToken[]
@@ -304,13 +374,13 @@ interface MatchState {
   /** 6.1 战略阶段：最近一次使用计谋前的快照（一级回退，防误点） */
   lastPloy: { cp: { a: number; b: number }; strategyTurn: Side; strategyPasses: { a: boolean; b: boolean }; activeStratagems: { a: string[]; b: string[] }; usedPloys: Record<string, number> } | null
   /** 激活期逐步回退栈：每次 doAction 前压栈，undoAction 弹栈恢复（AP/行动记录/位置）。激活结束清空。 */
-  activationUndo: { uid: string; apUsed: number; actionsThisActivation: ActionType[]; fallBackDone: boolean; chargeDone: boolean; moveDone: boolean; heavyMoveRule?: 'DASH' | 'MOVE' | 'NONE'; pos: Point; tokens: MatchToken[] }[]
+  activationUndo: { uid: string; apUsed: number; actionsThisActivation: ActionType[]; fallBackDone: boolean; chargeDone: boolean; moveDone: boolean; heavyMoveRule?: 'DASH' | 'MOVE' | 'NONE'; discountedBreach?: boolean; pos: Point; tokens: MatchToken[]; mapPack?: MapPack; snapshotCount: number; commandRerolls?: CommandRerollReceipt[] }[]
   /** 简化对局模式（无地图、跳过部署、自动隐蔽、手动选择目标/掩体） */
   maplessMode?: boolean
 
   // actions
   setPhase: (p: Phase) => void
-  loadMap: (m: MapPack, heightMode?: HeightMode, deploymentMode?: DeploymentMode) => void
+  loadMap: (m: MapPack, rulesMode?: RulesMode, deploymentMode?: DeploymentMode, mission?: Mission2026 | null) => void
   refreshMapTemplate: (m: MapPack, deploymentMode?: DeploymentMode) => void
   startBlank: (bounds: { w: number; h: number }) => void
   addTerrain: (t: TerrainFeature) => void
@@ -384,6 +454,7 @@ interface MatchState {
   previousInitiative: Side | null
   usedPloys: Record<string, number>
   usePloy: (side: Side, id: string) => { ok: boolean; reason?: string }
+  spendCommandReroll: (reroll: CommandReroll) => boolean
   canEndTP: () => { ok: boolean; reason?: string }
   canReact: (uid: string) => boolean
   react: (uid: string) => void
@@ -394,7 +465,7 @@ interface MatchState {
   /** 激活时选命令（交战/隐匿）。 */
   selectOrder: (uid: string, order: 'ENGAGED' | 'CONCEALED') => void
   /** 执行一个行动（先 checkAction 校验，通过则 commit AP+记录）。 */
-  doAction: (uid: string, action: ActionType) => { ok: boolean; reason?: string }
+  doAction: (uid: string, action: ActionType, doorTargetUid?: string) => { ok: boolean; reason?: string }
   /** 撤销当前激活特工的最近一个行动（恢复 AP/行动记录/位置）。 */
   undoAction: () => void
   /** 查特工有效 APL（base + effects）。 */
@@ -403,20 +474,33 @@ interface MatchState {
   /** 查特工有效移动距离（base + effects）。 */
   effectiveMoveOf: (uid: string) => number
   /** 检查行动合法性（AP/约束），返回 {ok, reason}。 */
-  checkAction: (uid: string, action: ActionType) => { ok: boolean; reason?: string }
+  checkAction: (uid: string, action: ActionType, doorTargetUid?: string) => { ok: boolean; reason?: string }
+  doorFightTargets: (uid: string) => string[]
+  hatchTargets: (uid: string) => TerrainFeature[]
+  operateHatch: (uid: string, featureId: string) => boolean
+  hatchMoveTargets: (uid: string, action: 'MOVE' | 'DASH', point: Point) => TerrainFeature[]
+  hatchMoveRoute: (uid: string, action: 'MOVE' | 'DASH', point: Point, featureId: string, destination: Point) => PlanarRoute
+  moveThroughHatch: (uid: string, action: 'MOVE' | 'DASH', point: Point, featureId: string, destination: Point) => PlanarRoute
+  breachTargets: (uid: string) => TerrainFeature[]
+  breachVictims: (uid: string, featureId: string) => MatchToken[]
+  breach: (uid: string, featureId: string, rolls?: number[]) => boolean
+  spreadTargets: (attackerUid: string, primaryUid: string) => { kind: 'Blast' | 'Torrent'; distance: number; uids: string[] } | null
+  shootingTerrain: (attackerUid: string, targetUid: string) => ShotTerrain
   /** AR-9 intent：一击结算。UI 只 dispatch 此（+ confirmCasualties），不直接调引擎。 */
   /** 执行前校验攻击合法性（距离、LOS等），用于 UI 前置拦截 */
-  checkAttackLegality: (input: { attackerUid: string; targetUid: string; kind: 'SHOOT' | 'MELEE' }) => { ok: boolean; missing?: string[] }
+  checkAttackLegality: (input: { attackerUid: string; targetUid: string; kind: AttackKind }) => { ok: boolean; missing?: string[] }
   resolveAttack: (input: {
     attackerUid: string
     targetUid: string
-    kind: 'SHOOT' | 'MELEE'
+    kind: AttackKind
     atkNats?: number[]
     defNats?: number[]
     atkRolls?: { nat: number, grade: 'FAIL' | 'NORMAL' | 'CRITICAL' | string }[]
     defRolls?: { nat: number, grade: 'FAIL' | 'NORMAL' | 'CRITICAL' | string }[]
     manualAllocation?: { atkStrike: { normal: number, critical: number }, defStrike: { normal: number, critical: number } }
+    sequence?: { continuation: boolean; last: boolean; blastTerrain?: ShotTerrain }
   }) => { ok: boolean; missing?: string[] }
+  recordOverheatRoll: (roll: number) => boolean
   /** 唯一强制确认：应用伤亡（单一数据源=store），清 lastShot/currentLog。 */
   confirmCasualties: (overrides?: {
     targetWoundsDealt?: number
@@ -444,6 +528,9 @@ interface MatchState {
   replayLast: () => void
   /** P7：目标控制归属（读 store 当下 tokens，非渲染闭包）。 */
   controlOf: (o: ObjectiveMarker) => Side | null
+  objectivePresence: (o: ObjectiveMarker) => Record<Side, number>
+  recordMissionScore: (side: Side, category: ScoreCategory, delta: 1 | -1) => boolean
+  recordMissionAction: (uid: string, label: string, cost: number) => boolean
   /** P11：ActionBar push 文案（TP 结束计分等），null=无。 */
   pushMsg: string | null
   setPushMsg: (msg: string | null) => void
@@ -459,11 +546,69 @@ function nextLogId(): number {
 }
 let snapshotId = 0
 
+function scoreWinner(a: number, b: number): string {
+  return a > b ? 'A 胜' : b > a ? 'B 胜' : '平局'
+}
+
+function canBreachForOneAP(uid: string): boolean {
+  const data = getMatchOperativeData(uid)
+  if (!data) return false
+  const { operative, pack, weapons } = data
+  const abilityRefs = pack.operatives.find(op => op.operativeId === operative.operativeId)?.abilityRefs ?? []
+  const printedAbilities = pack.abilities?.filter(ability => abilityRefs.includes(ability.abilityId)) ?? []
+  return [operative.name, ...operative.keywords, ...printedAbilities.flatMap(ability => [ability.name, ability.description ?? ''])].some(text => /breach marker|\bgrenadier\b|\bmines?\b|掷弹兵|爆破标记|地雷/i.test(text)) ||
+    weapons.some(({ profile }) => profile.weaponRules.some(rule => /^piercing(?: crits)? 2\b/i.test(rule)) && !profile.weaponRules.some(rule => /^(blast|torrent)\b/i.test(rule)))
+}
+
+function withinAccessRange(token: MatchToken, feature: TerrainFeature): boolean {
+  return pointInPolygon(token.pos, feature.polygon) || distanceToPolygon(token.pos, feature.polygon) <= token.baseRadius + 1 + 1e-6
+}
+
+function hatchStateChange(map: MapPack, hatch: TerrainFeature): MapPack {
+  const opening = hatch.hatch === 'closed'
+  return { ...map, terrain: map.terrain.map(feature => feature.id !== hatch.id ? feature : {
+    ...feature, hatch: opening ? 'open' : 'closed', kind: opening ? 'COVER' : 'BLOCKING',
+    isDoor: !opening, accessible: opening, exposed: opening, terrainClass: opening ? undefined : 'HEAVY',
+  }) }
+}
+
+function hatchCanBeUsed(map: MapPack, hatch: TerrainFeature, token: MatchToken, enemies: MatchToken[]): boolean {
+  if (!withinAccessRange(token, hatch)) return false
+  if (enemies.some(enemy => tokensInControlRange(token, enemy, map, heightModeFor('full', map)))) return false
+  return hatch.hatch === 'closed' || !enemies.some(enemy => withinAccessRange(enemy, hatch))
+}
+
+function hatchApproach(s: MatchState, uid: string, action: 'MOVE' | 'DASH', point: Point) {
+  const map = s.mapPack
+  const token = s.tokens.find(piece => piece.uid === uid && piece.alive && piece.placed)
+  if (!map || map.approvedOps2026?.killzone !== 'tomb-world' || s.rulesMode !== 'full' || !token || (token.height ?? 0) !== 0 || s.reactionUid === uid ||
+    (action !== 'MOVE' && action !== 'DASH') || !s.checkAction(uid, action).ok || !s.checkAction(uid, 'OPERATE_HATCH').ok) return null
+  const ap = (s.turn.operatives[uid]?.apUsed ?? 0) + s.actionCostOf(uid, action) + s.actionCostOf(uid, 'OPERATE_HATCH')
+  if (ap > s.effectiveAplOf(uid)) return null
+  const placed = s.tokens.filter(other => other.uid !== uid && other.alive && other.placed && (other.height ?? 0) === 0)
+  const enemies = placed.filter(other => other.side !== token.side)
+  const hatches = map.terrain.filter(feature => feature.hatch && hatchCanBeUsed(map, feature, { ...token, pos: point }, enemies))
+  if (!hatches.length) return null
+  const options = { radius: token.baseRadius, allowance: action === 'DASH' ? 3 : s.effectiveMoveOf(uid), action, side: token.side,
+    obstacles: placed.map(other => ({ pos: other.pos, radius: other.baseRadius, side: other.side })) }
+  const route = createPlanarReachability({ ...options, map, from: token.pos }).routeTo(point)
+  return route.ok ? { map, route, options, hatches } : null
+}
+
+function actionUndoEntry(s: MatchState, token: MatchToken, includeMap = false): MatchState['activationUndo'][number] {
+  const op = s.turn.operatives[token.uid]!
+  return { uid: token.uid, apUsed: op.apUsed, actionsThisActivation: [...op.actionsThisActivation], fallBackDone: op.fallBackDone,
+    chargeDone: op.chargeDone, moveDone: op.moveDone, heavyMoveRule: op.heavyMoveRule, discountedBreach: op.discountedBreach,
+    pos: token.pos, tokens: structuredClone(s.tokens), mapPack: includeMap ? s.mapPack ?? undefined : undefined, snapshotCount: s.snapshots.length }
+}
+
 export const useMatchStore: UseBoundStore<StoreApi<MatchState>> = create<MatchState>((set, get) => ({
   reactionUid: null, reacted: [], previousInitiative: null, usedPloys: {},
   phase: 'map-select',
   mapPack: null,
-  heightMode: 'uniform',
+  rulesMode: 'lite',
+  mission: null,
+  missionScores: emptyMissionScores(),
   deploymentMode: 'rules',
   customTerrain: [],
   tokens: [],
@@ -503,10 +648,15 @@ export const useMatchStore: UseBoundStore<StoreApi<MatchState>> = create<MatchSt
   maplessMode: false,
 
   setPhase: (phase) => set({ phase }),
-  loadMap: (m, heightMode = 'uniform', deploymentMode = 'rules') =>
+  loadMap: (m, rulesMode = 'lite', deploymentMode = 'rules', mission = null) =>
     set({
       mapPack: m,
-      heightMode,
+      rulesMode,
+      maplessMode: false,
+      mission: m.objectives.length && mission && CRIT_OPS_2026.includes(mission.critOp) &&
+        Object.values(mission.tacOps).every(tac => TAC_OP_TYPES.includes(tac.type) && tac.name.trim()) ? mission : null,
+      missionScores: emptyMissionScores(),
+      vp: { a: 0, b: 0 },
       deploymentMode,
       customTerrain: [...m.terrain],
       phase: 'deploy',
@@ -515,7 +665,7 @@ export const useMatchStore: UseBoundStore<StoreApi<MatchState>> = create<MatchSt
       deployDice: null,
       deployBatchIndex: 0,
       deployBatchUids: {},
-      log: [{ id: nextLogId(), kind: 'system', text: `载入地图「${m.name}」· 部署阶段` }],
+      log: [{ id: nextLogId(), kind: 'system', text: `载入地图「${m.name}」· ${rulesModeLabel(rulesMode)} · 部署阶段` }],
     }),
   refreshMapTemplate: (m, deploymentMode = 'rules') => set((s) => {
     if (s.phase !== 'deploy' || s.mapPack?.mapId !== m.mapId || s.mapPack.version === m.version) return s
@@ -528,7 +678,9 @@ export const useMatchStore: UseBoundStore<StoreApi<MatchState>> = create<MatchSt
   }),
   startBlank: (bounds) =>
     set({
-      heightMode: 'uniform',
+      rulesMode: 'lite',
+      mission: null,
+      missionScores: emptyMissionScores(),
       deploymentMode: 'rules',
       mapPack: {
         mapId: 'blank',
@@ -571,7 +723,7 @@ export const useMatchStore: UseBoundStore<StoreApi<MatchState>> = create<MatchSt
     const merged: MapPack = { ...base, terrain: draft.terrain, objectives: draft.objectives, dropZones: { a: draft.dropA, b: draft.dropB } }
     set({ mapPack: merged, customTerrain: draft.terrain, phase: 'deploy' })
   },
-  initTokens: (tokens) => set({ tokens: tokens.map(t => ({ ...t, height: t.height ?? 0 })) }),
+  initTokens: (tokens) => set(s => ({ tokens: tokens.map(t => ({ ...t, height: matchHeightMode(s) === 'elevation' ? t.height ?? 0 : 0 })) })),
   resetDeploy: () =>
     set((s) => ({
       tokens: s.tokens.map((t) => ({ ...t, placed: false, pos: { x: -1, y: -1 }, height: 0, facing: 0 })),
@@ -613,7 +765,7 @@ export const useMatchStore: UseBoundStore<StoreApi<MatchState>> = create<MatchSt
   restoreDeployBatches: (index, batches) => set({ deployBatchIndex: index, deployBatchUids: batches }),
   placeToken: (uid, pos, facing) =>
     set((s) => ({ tokens: s.tokens.map((t) => (t.uid === uid ? { ...t, placed: true, pos, height: 0, facing } : t)) })),
-  moveToken: (uid, pos, height) => set((s) => ({ tokens: s.tokens.map((t) => (t.uid === uid ? { ...t, pos, height: height ?? t.height ?? 0 } : t)) })),
+  moveToken: (uid, pos, height) => set((s) => ({ tokens: s.tokens.map((t) => (t.uid === uid ? { ...t, pos, height: matchHeightMode(s) === 'elevation' ? height ?? t.height ?? 0 : 0 } : t)) })),
   rotateToken: (uid) =>
     set((s) => ({ tokens: s.tokens.map((t) => (t.uid === uid ? { ...t, facing: (t.facing + 45) % 360 } : t)) })),
   setSelected: (selected) => set({ selected }),
@@ -895,6 +1047,24 @@ overrideValue: (aUid, tUid, kind) => get().overrides[overrideKey(aUid, tUid, kin
     get().pushLog('ploy', `${side.toUpperCase()} 使用 ${ploy.name}（−${ploy.cp} CP）；${ploy.description ?? '按卡面处理对象与效果'}`)
     return { ok: true }
   },
+  spendCommandReroll: ({ attackerUid, targetUid, pool, dieIndex, from, to }) => {
+    const s = get()
+    const undo = s.activationUndo.at(-1)
+    const action = s.turn.operatives[attackerUid]?.actionsThisActivation.at(-1)
+    if (s.phase !== 'play' || s.lastShot || s.turn.activeOpId !== attackerUid || undo?.uid !== attackerUid || (action !== 'SHOOT' && action !== 'FIGHT')) return false
+    const attacker = s.tokens.find(t => t.uid === attackerUid && t.alive)
+    const target = s.tokens.find(t => t.uid === targetUid && t.alive)
+    if (!attacker || !target || attackerUid === targetUid || !Number.isInteger(dieIndex) || dieIndex < 0) return false
+    const owner = pool === 'attacker' ? attacker : target
+    const spent = undo.commandRerolls ?? []
+    if (s.turn.cp[owner.side] < 1 || spent.some(entry => entry.targetUid === targetUid && entry.pool === pool && entry.dieIndex === dieIndex)) return false
+    set({
+      turn: { ...s.turn, cp: { ...s.turn.cp, [owner.side]: s.turn.cp[owner.side] - 1 } },
+      activationUndo: [...s.activationUndo.slice(0, -1), { ...undo, commandRerolls: [...spent, { side: owner.side, targetUid, pool, dieIndex }] }],
+      log: [{ id: nextLogId(), kind: 'ploy', text: `${owner.side.toUpperCase()} 方 · ${owner.name} 指挥重掷（−1 CP，${from} → ${to}）` }, ...s.log],
+    })
+    return true
+  },
   canReact: (uid) => {
     const s = get()
     const t = s.tokens.find(t => t.uid === uid)
@@ -968,7 +1138,9 @@ overrideValue: (aUid, tUid, kind) => get().overrides[overrideKey(aUid, tUid, kin
   endActivation: (uid) => {
     const s = get()
     if (s.turn.activeOpId !== uid || s.lastShot) return
-    set({ turn: turnReducer(s.turn, { type: 'END_ACTIVATION', opId: uid }), activationUndo: [], reactionUid: null })
+    set({ turn: turnReducer(s.turn, { type: 'END_ACTIVATION', opId: uid }), activationUndo: [], reactionUid: null,
+      tokens: s.reactionUid ? s.tokens : s.tokens.map(token => token.uid === uid && token.breachedApl ? { ...token, breachedApl: undefined } : token),
+    })
   },
   selectOrder: (uid, order) => {
     const current = get()
@@ -977,18 +1149,21 @@ overrideValue: (aUid, tUid, kind) => get().overrides[overrideKey(aUid, tUid, kin
     set(s => ({ tokens: s.tokens.map(t => t.uid === uid ? { ...t, order: order === 'ENGAGED' ? 'ENGAGE' : 'CONCEAL' } : t) }))
     get().pushLog('turn', `${get().tokens.find((t) => t.uid === uid)?.name ?? uid} 选命令：${order === 'ENGAGED' ? '交战' : '隐匿'}`)
   },
-  doAction: (uid, action) => {
-    const chk = get().checkAction(uid, action)
+  doAction: (uid, action, doorTargetUid) => {
+    if (action === 'MISSION') return { ok: false, reason: '请在任务面板登记卡面动作及 AP' }
+    if (action === 'OPERATE_HATCH' || action === 'BREACH') return { ok: false, reason: '请选择要操作的舱门或突破口' }
+    const chk = get().checkAction(uid, action, doorTargetUid)
     if (!chk.ok) return chk
     const s = get()
     const op = s.turn.operatives[uid]
     const tok = s.tokens.find((t) => t.uid === uid)
     // 逐步回退栈：压入 commit 前状态
     const undo = op && tok
-      ? [...s.activationUndo, { uid, apUsed: op.apUsed, actionsThisActivation: [...op.actionsThisActivation], fallBackDone: op.fallBackDone, chargeDone: op.chargeDone, moveDone: op.moveDone, heavyMoveRule: op.heavyMoveRule, pos: tok.pos, tokens: structuredClone(s.tokens) }]
+      ? [...s.activationUndo, actionUndoEntry(s, tok)]
       : s.activationUndo
     set({ turn: turnReducer(s.turn, { type: 'DO_ACTION', opId: uid, action, apCost: get().actionCostOf(uid, action), heavyMoveRule: action === 'SHOOT' ? heavyMoveRule(combatWeapon(uid, 'RANGED')) : undefined }), activationUndo: undo })
-    s.pushLog('turn', `${s.tokens.find((t) => t.uid === uid)?.name ?? uid} → ${ACTION_LABEL_ZH[action] ?? action}（−${s.actionCostOf(uid, action)}AP）`)
+    const label = doorTargetUid ? s.mapPack?.approvedOps2026?.killzone === 'tomb-world' ? '舱门近战' : '隔门近战' : ACTION_LABEL_ZH[action]
+    s.pushLog('turn', `${tok?.name ?? uid} → ${label}（−${s.actionCostOf(uid, action)}AP）`)
     return { ok: true }
   },
   undoAction: () => {
@@ -996,12 +1171,17 @@ overrideValue: (aUid, tUid, kind) => get().overrides[overrideKey(aUid, tUid, kin
     const last = s.activationUndo[s.activationUndo.length - 1]
     if (!last) return
     const op = s.turn.operatives[last.uid]
+    const cp = { ...s.turn.cp }
+    for (const reroll of last.commandRerolls ?? []) cp[reroll.side] += 1
+    const refunds = (['a', 'b'] as const).flatMap(side => cp[side] > s.turn.cp[side] ? [`${side.toUpperCase()} 方 +${cp[side] - s.turn.cp[side]} CP`] : [])
     set({
-      turn: op ? { ...s.turn, operatives: { ...s.turn.operatives, [last.uid]: { ...op, apUsed: last.apUsed, actionsThisActivation: [...last.actionsThisActivation], fallBackDone: last.fallBackDone, chargeDone: last.chargeDone, moveDone: last.moveDone, heavyMoveRule: last.heavyMoveRule } } } : s.turn,
+      turn: { ...s.turn, cp, operatives: op ? { ...s.turn.operatives, [last.uid]: { ...op, apUsed: last.apUsed, actionsThisActivation: [...last.actionsThisActivation], fallBackDone: last.fallBackDone, chargeDone: last.chargeDone, moveDone: last.moveDone, heavyMoveRule: last.heavyMoveRule, discountedBreach: last.discountedBreach } } : s.turn.operatives },
       tokens: structuredClone(last.tokens),
+      ...(last.mapPack ? { mapPack: last.mapPack, customTerrain: last.mapPack.terrain } : {}),
       lastShot: null, currentLog: null,
+      snapshots: s.snapshots.slice(0, last.snapshotCount),
       activationUndo: s.activationUndo.slice(0, -1),
-      log: [{ id: nextLogId(), kind: 'turn' as LogKind, text: `↶ 撤销 ${s.tokens.find((t) => t.uid === last.uid)?.name ?? ''} 上一步行动` }, ...s.log],
+      log: [{ id: nextLogId(), kind: 'turn' as LogKind, text: `↶ 撤销 ${s.tokens.find((t) => t.uid === last.uid)?.name ?? ''} 上一步行动${refunds.length ? `，退回指挥重掷花费（${refunds.join('，')}）` : ''}` }, ...s.log],
     })
   },
   effectiveAplOf: (uid) => {
@@ -1012,7 +1192,7 @@ overrideValue: (aUid, tUid, kind) => get().overrides[overrideKey(aUid, tUid, kin
     const { operative, token: t } = dmData
     const baseApl = operative.stats.apl ?? 3
     const effects = buildEffectStack(t, s.activeStratagems[t.side])
-    return t.selections?.includes('chapterTactic_resolute') ? baseApl : effectiveApl(baseApl, effects)
+    return t.selections?.includes('chapterTactic_resolute') ? baseApl : Math.max(0, effectiveApl(baseApl, effects) - (t.breachedApl ? 1 : 0))
   },
   effectiveMoveOf: (uid) => {
     if (get().reactionUid === uid) return 2
@@ -1026,24 +1206,30 @@ overrideValue: (aUid, tUid, kind) => get().overrides[overrideKey(aUid, tUid, kin
   },
   actionCostOf: (uid, action) => {
     const s = get()
+    if (action === 'BREACH') {
+      const actions = s.turn.operatives[uid]?.actionsThisActivation ?? []
+      return actions.some(value => value === 'CHARGE' || value === 'SHOOT') || !canBreachForOneAP(uid) ? 2 : 1
+    }
     if (s.reactionUid === uid) return 1
     const t = s.tokens.find(t => t.uid === uid)
     if (!t) return ACTION_AP[action]
     if (action === 'FALL_BACK' && t.selections?.includes('chapterTactic_mobile')) return 1
     return effectiveActionAp(action, ACTION_AP[action], buildEffectStack(t, s.activeStratagems[t.side]))
   },
-  checkAction: (uid, action) => {
+  checkAction: (uid, action, doorTargetUid) => {
     const s = get()
     const op = s.turn.operatives[uid]
     if (!op || !op.ready || s.phase !== 'play' || s.turn.activeOpId !== uid || s.lastShot) return { ok: false, reason: '请先完成当前结算并激活该特工' }
     const t = s.tokens.find((x) => x.uid === uid)
     if (!t?.alive || t.side !== s.turn.activePlayer) return { ok: false, reason: '该特工不能行动' }
+    if (doorTargetUid && (action !== 'FIGHT' || !s.doorFightTargets(uid).includes(doorTargetUid))) return { ok: false, reason: '须接触门，且门另一侧地面 2″ 内有目标；不能已经处于敌方控制范围' }
     const pack = packOfFaction(t.factionId)
     const opData = pack.operatives.find((o) => o.operativeId === t.opId)
     const apl = s.effectiveAplOf(uid)
     // effectiveActionAp 已在 canDoAction 内消费（ACTION_AP_MOD delta → ACTION_AP 调整）
     const astartes = opData ? isAstartes(opData) : false
-    if (s.reactionUid === uid && (ACTION_AP[action] !== 1 || op.actionsThisActivation.length > 0)) return { ok: false, reason: '反应仅允许一个原费用为1AP的行动' }
+    if (s.reactionUid === uid && ((action === 'BREACH' ? s.actionCostOf(uid, action) : ACTION_AP[action]) !== 1 || op.actionsThisActivation.length > 0)) return { ok: false, reason: '反应仅允许一个 1 AP 行动' }
+    if ((action === 'CHARGE' || action === 'SHOOT') && op.discountedBreach) return { ok: false, reason: '本次激活已花 1 AP 突破墙体，不能冲锋或射击' }
     const ranged = combatWeapon(uid, 'RANGED')
     const moving = action === 'MOVE' || action === 'DASH' || action === 'FALL_BACK' || action === 'CHARGE'
     if (moving && op.heavyMoveRule && action !== op.heavyMoveRule) return { ok: false, reason: '本次激活已使用重型武器，不能执行此移动' }
@@ -1071,8 +1257,156 @@ overrideValue: (aUid, tUid, kind) => get().overrides[overrideKey(aUid, tUid, kin
       apl,
       isAstartes: astartes,
       inEngagementRange: inEng,
-      enemyInEngagement: inEng,
+      enemyInEngagement: inEng || Boolean(doorTargetUid),
     })
+  },
+  doorFightTargets: (uid) => {
+    const s = get()
+    const attacker = s.tokens.find(t => t.uid === uid && t.alive && t.placed)
+    const map = s.mapPack
+    if (!attacker || s.maplessMode || s.rulesMode !== 'full' || !map) return []
+    const tombWorld = map.approvedOps2026?.killzone === 'tomb-world'
+    const access = tombWorld ? map.terrain.filter(t => t.hatch === 'open' || t.breachPoint === 'open' || t.breachPoint === true).map(t => ({ ...t, isDoor: true }))
+      : (map.mapId.startsWith('volkus-') || map.approvedOps2026?.killzone === 'volkus') ? map.terrain : []
+    const enemies = s.tokens.filter(t => t.side !== attacker.side && t.alive && t.placed)
+    if (enemies.some(t => s.engagementOf(uid, t.uid))) return []
+    const from = geometryPlacement(attacker, matchHeightMode(s))
+    return enemies.filter(t => doorFightReach(from, geometryPlacement(t, matchHeightMode(s)), access)).map(t => t.uid)
+  },
+  hatchTargets: (uid) => {
+    const s = get()
+    const map = s.mapPack
+    const attacker = s.tokens.find(t => t.uid === uid && t.alive && t.placed)
+    if (!map || map.approvedOps2026?.killzone !== 'tomb-world' || s.rulesMode !== 'full' || !attacker || !s.checkAction(uid, 'OPERATE_HATCH').ok) return []
+    const enemies = s.tokens.filter(t => t.alive && t.placed && t.side !== attacker.side)
+    return map.terrain.filter(feature => feature.hatch && hatchCanBeUsed(map, feature, attacker, enemies))
+  },
+  operateHatch: (uid, featureId) => {
+    const s = get()
+    const map = s.mapPack
+    const hatch = s.hatchTargets(uid).find(feature => feature.id === featureId)
+    const token = s.tokens.find(t => t.uid === uid)
+    const op = s.turn.operatives[uid]
+    if (!map || !hatch || !token || !op) return false
+    const opening = hatch.hatch === 'closed'
+    const nextMap = hatchStateChange(map, hatch)
+    set({
+      mapPack: nextMap, customTerrain: nextMap.terrain,
+      turn: turnReducer(s.turn, { type: 'DO_ACTION', opId: uid, action: 'OPERATE_HATCH', apCost: s.actionCostOf(uid, 'OPERATE_HATCH') }),
+      activationUndo: [...s.activationUndo, actionUndoEntry(s, token, true)],
+    })
+    s.pushLog('turn', `${token.name} ${opening ? '打开' : '关闭'}舱门 ${featureId}（−${s.actionCostOf(uid, 'OPERATE_HATCH')} AP）`)
+    return true
+  },
+  hatchMoveTargets: (uid, action, point) => hatchApproach(get(), uid, action, point)?.hatches ?? [],
+  hatchMoveRoute: (uid, action, point, featureId, destination) => {
+    const approach = hatchApproach(get(), uid, action, point)
+    const hatch = approach?.hatches.find(feature => feature.id === featureId)
+    if (!approach || !hatch) return { ok: false, path: [point, destination], cost: 0, reason: '到达舱门位置或合计 AP 的条件未满足' }
+    const { map, route: first, options } = approach
+    const changed = hatchStateChange(map, hatch)
+    const remaining = createPlanarReachability({ ...options, from: point, map: changed, allowance: options.allowance - first.cost }).routeTo(destination)
+    return { ...remaining, cost: first.cost + remaining.cost, path: [...first.path, ...remaining.path.slice(1)] }
+  },
+  moveThroughHatch: (uid, action, point, featureId, destination) => {
+    const s = get()
+    const route = s.hatchMoveRoute(uid, action, point, featureId, destination)
+    if (!route.ok) return route
+    const token = s.tokens.find(piece => piece.uid === uid)!
+    const hatch = s.mapPack!.terrain.find(piece => piece.id === featureId)!
+    const map = hatchStateChange(s.mapPack!, hatch)
+    const movement = turnReducer(s.turn, { type: 'DO_ACTION', opId: uid, action, apCost: s.actionCostOf(uid, action) })
+    set({ mapPack: map, customTerrain: map.terrain,
+      tokens: s.tokens.map(piece => piece.uid === uid ? { ...piece, pos: destination, height: 0 } : piece),
+      turn: turnReducer(movement, { type: 'DO_ACTION', opId: uid, action: 'OPERATE_HATCH', apCost: s.actionCostOf(uid, 'OPERATE_HATCH') }),
+      activationUndo: [...s.activationUndo, actionUndoEntry(s, token, true)],
+    })
+    s.pushLog('turn', `${token.name} · ${ACTION_LABEL_ZH[action]} ${route.cost}″，途中${hatch.hatch === 'closed' ? '打开' : '关闭'}舱门 ${hatch.id}`)
+    return route
+  },
+  breachTargets: uid => {
+    const s = get()
+    const map = s.mapPack
+    const active = s.tokens.find(token => token.uid === uid && token.alive && token.placed)
+    if (s.rulesMode !== 'full' || map?.approvedOps2026?.killzone !== 'tomb-world' || !active || !s.checkAction(uid, 'BREACH').ok) return []
+    if (s.tokens.some(token => token.side !== active.side && token.alive && token.placed && s.engagementOf(uid, token.uid))) return []
+    return map.terrain.filter(feature => feature.breachPoint === 'closed' && withinAccessRange(active, feature))
+  },
+  breachVictims: (uid, featureId) => {
+    const s = get()
+    const active = s.tokens.find(token => token.uid === uid)
+    const feature = s.breachTargets(uid).find(candidate => candidate.id === featureId)
+    if (!active || !feature) return []
+    return s.tokens.filter(token => token.uid !== uid && token.alive && token.placed &&
+      acrossAccessPoint(active.pos, token.pos, feature) && withinAccessRange(token, feature))
+  },
+  breach: (uid, featureId, rolls) => {
+    const s = get()
+    const map = s.mapPack
+    const active = s.tokens.find(token => token.uid === uid)
+    const op = s.turn.operatives[uid]
+    const feature = s.breachTargets(uid).find(candidate => candidate.id === featureId)
+    if (!map || !active || !op || !feature) return false
+    const victims = s.breachVictims(uid, featureId)
+    if (s.diceSource === 'manual' && victims.length && !rolls) return false
+    if (rolls && (rolls.length !== victims.length || rolls.some(die => !Number.isInteger(die) || die < 1 || die > 6))) return false
+    const dice = rolls ?? new ElectronicDiceSource(hashSeed(uid, featureId, Math.random())).roll(victims.length).map(die => die.nat)
+    const rolled = new Map(victims.map((token, index) => [token.uid, dice[index]!]))
+    const terrain: TerrainFeature[] = map.terrain.map(piece => piece.id === featureId ? {
+      ...piece, breachPoint: 'open', kind: 'COVER', accessible: true, exposed: true, isDoor: false, terrainClass: undefined,
+    } : piece)
+    const apCost = s.actionCostOf(uid, 'BREACH')
+    set({
+      mapPack: { ...map, terrain }, customTerrain: terrain,
+      turn: turnReducer(s.turn, { type: 'DO_ACTION', opId: uid, action: 'BREACH', apCost }),
+      tokens: s.tokens.map(token => {
+        const die = rolled.get(token.uid) ?? 0
+        if (die < 4) return token
+        const wounds = Math.max(0, token.wounds - Math.ceil(die / 2))
+        return { ...token, wounds, alive: wounds > 0, breachedApl: true }
+      }),
+      activationUndo: [...s.activationUndo, actionUndoEntry(s, active, true)],
+    })
+    const outcomes = victims.map((token, index) => `${token.name} D6=${dice[index]}${dice[index]! >= 4 ? `（${Math.ceil(dice[index]! / 2)} 伤害、−1 APL）` : ''}`)
+    s.pushLog('turn', `${active.name} 打开突破口 ${featureId}（−${apCost} AP）${outcomes.length ? ` · ${outcomes.join('，')}` : ''}`)
+    return true
+  },
+  shootingTerrain: (attackerUid, targetUid) => {
+    const s = get()
+    const attacker = s.tokens.find(t => t.uid === attackerUid)
+    const target = s.tokens.find(t => t.uid === targetUid)
+    if (!attacker || !target || !s.mapPack) return { coverType: 'NONE', obscured: false }
+    const findings = s.maplessMode ? s.findingOverridesFor(attackerUid, targetUid) : validateTarget(
+      geometryPlacement(attacker, matchHeightMode(s)), geometryPlacement(target, matchHeightMode(s)), Infinity, currentGeometryBoard(s, s.mapPack), [attacker.pos],
+      { findingOverrides: s.findingOverridesFor(attackerUid, targetUid), terrainChoice: s.overrideValue(attackerUid, targetUid, 'TERRAIN_CHOICE') === 'OBSCURED' ? 'OBSCURED' : 'COVER' },
+    ).findings
+    const matches = (kind: 'COVER' | 'OBSCURED') => findings.find(f => f.kind === kind)?.finalValue ?? false
+    const hasCover = matches('COVER')
+    const coverType = hasCover ? attackCoverType(attackerUid, targetUid) : 'NONE'
+    return { coverType: hasCover && coverType === 'NONE' ? 'LIGHT' : coverType, obscured: matches('OBSCURED') }
+  },
+  spreadTargets: (attackerUid, primaryUid) => {
+    const s = get()
+    const attacker = s.tokens.find(t => t.uid === attackerUid)
+    const primary = s.tokens.find(t => t.uid === primaryUid)
+    const weapon = combatWeapon(attackerUid, 'RANGED')
+    if (!attacker || !primary || !weapon || !s.mapPack || !s.checkAttackLegality({ attackerUid, targetUid: primaryUid, kind: 'SHOOT' }).ok) return null
+    const rules = withAttachedRules(weapon, buildEffectStack(attacker, s.activeStratagems[attacker.side])).profile.weaponRules
+    const spread = rules.map(rule => /^(Blast|Torrent)\s+(\d+(?:\.\d+)?)/i.exec(rule)).find(Boolean)
+    if (!spread) return null
+    const kind = spread[1]!.toLowerCase() === 'blast' ? 'Blast' : 'Torrent'
+    const distance = Number(spread[2])
+    const board = currentGeometryBoard(s, s.mapPack)
+    const from = geometryPlacement(primary, matchHeightMode(s))
+    const uids = s.tokens.filter(t => {
+      if (!t.alive || !t.placed || t.uid === primaryUid || t.uid === attackerUid || (kind === 'Torrent' && t.side === attacker.side)) return false
+      if (s.maplessMode) return true
+      const to = geometryPlacement(t, matchHeightMode(s))
+      if (!rangeFinding(from, to, distance, board).finalValue) return false
+      if (kind === 'Torrent') return s.checkAttackLegality({ attackerUid, targetUid: t.uid, kind: 'SHOOT' }).ok
+      return losFinding(from.pos, to.pos, board, { targetBaseRadius: to.baseRadius, attackerHeight: targetingHeight(from, board), targetHeight: targetingHeight(to, board) }).finalValue
+    }).map(t => t.uid)
+    return { kind, distance, uids }
   },
   // ===== AR-9 intent：一击结算（引擎/几何/骰源在 store 内，UI 只 dispatch）=====
   checkAttackLegality: ({ attackerUid, targetUid, kind }) => {
@@ -1081,36 +1415,41 @@ overrideValue: (aUid, tUid, kind) => get().overrides[overrideKey(aUid, tUid, kin
     const target = s.tokens.find(t => t.uid === targetUid)
     if (!attacker?.alive || !target?.alive || attacker.side === target.side || (!s.maplessMode && (!attacker.placed || !target.placed))) return { ok: false, missing: ['请选择存活且已部署的敌方目标'] }
     if (!combatWeapon(attackerUid, kind === 'SHOOT' ? 'RANGED' : 'MELEE')) return { ok: false, missing: ['没有已装备的对应武器'] }
+    if (kind === 'DOOR_FIGHT') return s.doorFightTargets(attackerUid).includes(targetUid) ? { ok: true } : { ok: false, missing: ['隔门近战须接触门，且门另一侧地面 2″ 内有目标；不能已经处于敌方控制范围'] }
     if (s.maplessMode) {
       return { ok: true }
     }
     const map = s.mapPack
     if (!map) return { ok: false, missing: ['无效地图'] }
+    if (kind === 'MELEE') return s.engagementOf(attackerUid, targetUid) ? { ok: true } : { ok: false, missing: ['近战必须在目标控制范围内'] }
     
-    const aPl = geometryPlacement(attacker, s.heightMode)
-    const dPl = geometryPlacement(target, s.heightMode)
-    const board = geometryBoard(map, s.heightMode, s.tokens.filter(t => t.alive && t.placed).map(t => geometryPlacement(t, s.heightMode)))
+    const aPl = geometryPlacement(attacker, matchHeightMode(s))
+    const dPl = geometryPlacement(target, matchHeightMode(s))
+    const board = currentGeometryBoard(s, map)
     const others = [attacker.pos]
     
     const atkRanged = combatWeapon(attacker.uid, 'RANGED')
     const findingOverrides = get().findingOverridesFor(attacker.uid, target.uid)
     
-    const elig = validateTarget(aPl, dPl, atkRanged?.profile.range ?? Math.hypot(map.bounds.w, map.bounds.h), board, others, { findingOverrides, kind, targetOrder: target.order === 'CONCEAL' ? 'CONCEALED' : 'ENGAGED', friendlyPlacements: s.tokens.filter(t => t.alive && t.placed && t.side === attacker.side && t.uid !== attacker.uid).map(t => geometryPlacement(t, s.heightMode)), vantage: vantageBonus(attacker.uid, target.uid) > 0, coverType: attackCoverType(attacker.uid, target.uid), terrainChoice: get().overrideValue(attacker.uid, target.uid, 'TERRAIN_CHOICE') === 'OBSCURED' ? 'OBSCURED' : 'COVER' })
+    const elig = validateTarget(aPl, dPl, atkRanged?.profile.range ?? Infinity, board, others, { findingOverrides, kind, targetOrder: target.order === 'CONCEAL' ? 'CONCEALED' : 'ENGAGED', friendlyPlacements: s.tokens.filter(t => t.alive && t.placed && t.side === attacker.side && t.uid !== attacker.uid).map(t => geometryPlacement(t, matchHeightMode(s))), vantage: vantageBonus(attacker.uid, target.uid) > 0, coverType: attackCoverType(attacker.uid, target.uid), terrainChoice: get().overrideValue(attacker.uid, target.uid, 'TERRAIN_CHOICE') === 'OBSCURED' ? 'OBSCURED' : 'COVER' })
     return { ok: elig.ok, missing: elig.missing }
   },
-  resolveAttack: ({ attackerUid, targetUid, kind, atkNats, defNats, atkRolls, defRolls, manualAllocation }) => {
+  resolveAttack: ({ attackerUid, targetUid, kind, atkNats, defNats, atkRolls, defRolls, manualAllocation, sequence }) => {
     const s = get()
     if (s.lastShot) return { ok: false, missing: ['请先确认或取消当前伤亡结算'] }
-    const legality = s.checkAttackLegality({ attackerUid, targetUid, kind })
-    if (!legality.ok) return legality
     const attacker = s.tokens.find((t) => t.uid === attackerUid)
     const target = s.tokens.find((t) => t.uid === targetUid)
     const map = s.mapPack
     if (!attacker || !target || !map) return { ok: false, missing: ['无效攻击方/目标/地图'] }
+    const blastTerrain = kind === 'SHOOT' && sequence?.continuation ? sequence.blastTerrain : undefined
+    if (!blastTerrain || !attacker.alive || !target.alive || !attacker.placed || !target.placed || attackerUid === targetUid) {
+      const legality = s.checkAttackLegality({ attackerUid, targetUid, kind })
+      if (!legality.ok) return legality
+    }
     
-    const aPl = geometryPlacement(attacker, s.heightMode)
-    const dPl = geometryPlacement(target, s.heightMode)
-    const board = geometryBoard(map, s.heightMode, s.tokens.filter(t => t.alive && t.placed).map(t => geometryPlacement(t, s.heightMode)))
+    const aPl = geometryPlacement(attacker, matchHeightMode(s))
+    const dPl = geometryPlacement(target, matchHeightMode(s))
+    const board = currentGeometryBoard(s, map)
     const others = [attacker.pos]
 
     const atkDmData = getMatchOperativeData(attacker.uid)
@@ -1125,8 +1464,8 @@ overrideValue: (aUid, tUid, kind) => get().overrides[overrideKey(aUid, tUid, kin
     const findingOverrides = get().findingOverridesFor(attacker.uid, target.uid)
     
     let elig = { ok: true, missing: [] as string[], findings: findingOverrides }
-    if (!s.maplessMode) {
-      elig = validateTarget(aPl, dPl, atkRanged?.profile.range ?? Math.hypot(map.bounds.w, map.bounds.h), board, others, { findingOverrides, kind, targetOrder: target.order === 'CONCEAL' ? 'CONCEALED' : 'ENGAGED', friendlyPlacements: s.tokens.filter(t => t.alive && t.placed && t.side === attacker.side && t.uid !== attacker.uid).map(t => geometryPlacement(t, s.heightMode)), vantage: vantageBonus(attacker.uid, target.uid) > 0, coverType: attackCoverType(attacker.uid, target.uid), terrainChoice: get().overrideValue(attacker.uid, target.uid, 'TERRAIN_CHOICE') === 'OBSCURED' ? 'OBSCURED' : 'COVER' })
+    if (!s.maplessMode && kind === 'SHOOT' && !blastTerrain) {
+      elig = validateTarget(aPl, dPl, atkRanged?.profile.range ?? Infinity, board, others, { findingOverrides, kind, targetOrder: target.order === 'CONCEAL' ? 'CONCEALED' : 'ENGAGED', friendlyPlacements: s.tokens.filter(t => t.alive && t.placed && t.side === attacker.side && t.uid !== attacker.uid).map(t => geometryPlacement(t, matchHeightMode(s))), vantage: vantageBonus(attacker.uid, target.uid) > 0, coverType: attackCoverType(attacker.uid, target.uid), terrainChoice: get().overrideValue(attacker.uid, target.uid, 'TERRAIN_CHOICE') === 'OBSCURED' ? 'OBSCURED' : 'COVER' })
       if (!elig.ok) return { ok: false, missing: elig.missing }
     }
 
@@ -1152,7 +1491,8 @@ overrideValue: (aUid, tUid, kind) => get().overrides[overrideKey(aUid, tUid, kin
       weaponKind: kind === 'SHOOT' ? 'RANGED' : 'MELEE',
       rangeInches: Math.hypot(target.pos.x - attacker.pos.x, target.pos.y - attacker.pos.y),
     }
-    const baseDice = new ElectronicDiceSource(hashSeed(`${attacker.uid}>${target.uid}`, kind, s.nextShotSeq()))
+    const shotSeq = s.nextShotSeq()
+    const baseDice = new ElectronicDiceSource(hashSeed(`${attacker.uid}>${target.uid}`, kind, shotSeq))
     
     // Create a mutable array of all dice provided so that successive rolls consume it
     const manualDicePool = (atkNats || defNats) ? [...(atkNats || []), ...(defNats || [])] : undefined
@@ -1188,13 +1528,13 @@ overrideValue: (aUid, tUid, kind) => get().overrides[overrideKey(aUid, tUid, kin
     const tgtSave = tgtDmData.operative.stats.save || DEFENDER_SAVE
 
     if (kind === 'SHOOT') {
-      const cover = elig.findings.find((f) => f.kind === 'COVER')?.finalValue ?? false
-      const obscured = elig.findings.find((f) => f.kind === 'OBSCURED')?.finalValue ?? false
+      const cover = blastTerrain ? blastTerrain.coverType !== 'NONE' : elig.findings.find((f) => f.kind === 'COVER')?.finalValue ?? false
+      const obscured = blastTerrain?.obscured ?? elig.findings.find((f) => f.kind === 'OBSCURED')?.finalValue ?? false
       const input = {
         attacker: { operativeId: attacker.uid, weapon: useWeapon },
         defender: { operativeId: target.uid, save: tgtSave, wounds: target.wounds },
         effects, defenderEffects: buildEffectStack(target, s.activeStratagems[target.side]), dice, hasCover: cover, obscured,
-        coverRetainCount: vantageBonus(attacker.uid, target.uid) > 0 && target.order === 'CONCEAL' && attackCoverType(attacker.uid, target.uid) === 'LIGHT' ? 2 : 1,
+        coverRetainCount: vantageBonus(attacker.uid, target.uid) > 0 && target.order === 'CONCEAL' && (blastTerrain?.coverType ?? attackCoverType(attacker.uid, target.uid)) === 'LIGHT' ? 2 : 1,
         predicate,
       }
       const r = runShooting(input)
@@ -1213,14 +1553,25 @@ overrideValue: (aUid, tUid, kind) => get().overrides[overrideKey(aUid, tUid, kin
       attackerWoundsDealt = r.woundsToAttacker
       log = buildMeleeLog(`${attacker.uid}>${target.uid}`, input, r)
     }
-    // 待确认伤亡：lastShot 持 prevWounds，damage 不在此应用（confirmCasualties 才写回）。
+    const hot = kind === 'SHOOT' && sequence?.last !== false && withAttachedRules(useWeapon, effects).profile.weaponRules.some(rule => /^Hot$/i.test(rule))
+    const overheat = hot ? {
+      hit: useWeapon.profile.hit,
+      roll: s.diceSource === 'electronic' ? new ElectronicDiceSource(hashSeed(attacker.uid, 'HOT', shotSeq)).roll(1)[0]!.nat : null,
+    } : undefined
+    // 待确认伤亡：伤害只在 confirmCasualties 时写回。
     const logKind: LogKind = kind === 'SHOOT' ? 'shoot' : 'melee'
     set({
-      lastShot: { targetUid: target.uid, targetName: target.name, woundsDealt, prevWounds: target.wounds, attackerUid: attacker.uid, kind: logKind === 'shoot' ? 'SHOOT' : 'MELEE', attackerWoundsDealt, atkNats, defNats, atkRolls, defRolls },
+      lastShot: { targetUid: target.uid, targetName: target.name, woundsDealt, prevWounds: target.wounds, attackerUid: attacker.uid, kind: logKind === 'shoot' ? 'SHOOT' : 'MELEE', attackerWoundsDealt, overheat, continuation: sequence?.continuation, continues: sequence?.last === false, atkNats, defNats, atkRolls, defRolls },
       currentLog: log,
-      log: [{ id: nextLogId(), kind: logKind, text: `${attacker.name} → ${target.name}：待确认伤亡 ${woundsDealt}` }, ...s.log],
+      log: [{ id: nextLogId(), kind: logKind, text: `${attacker.name} → ${target.name}${kind === 'DOOR_FIGHT' ? '（隔门近战）' : ''}：待确认伤亡 ${woundsDealt}` }, ...s.log],
     })
     return { ok: true }
+  },
+  recordOverheatRoll: (roll) => {
+    const shot = get().lastShot
+    if (!shot?.overheat || shot.overheat.roll !== null || !Number.isInteger(roll) || roll < 1 || roll > 6) return false
+    set({ lastShot: { ...shot, overheat: { ...shot.overheat, roll } } })
+    return true
   },
   // P1/P2：唯一强制确认——单一数据源(store)应用伤亡，清 lastShot/currentLog。
   // D3：确认前 push 快照（供日志"回滚到此"恢复棋盘），并把 ResolutionLog 存为 replayLog。
@@ -1231,8 +1582,8 @@ overrideValue: (aUid, tUid, kind) => get().overrides[overrideKey(aUid, tUid, kin
     attackerMarkers?: string[]
   }) => {
     const ls = get().lastShot
-    if (!ls) return
-    get().pushSnapshot(`确认伤亡 ${ls.targetName}`)
+    if (!ls || ls.overheat?.roll === null) return
+    if (!ls.continuation) get().pushSnapshot(`确认伤亡 ${ls.targetName}`)
     const log = get().currentLog
     const target = get().tokens.find((t) => t.uid === ls.targetUid)
     const prevW = target?.wounds ?? 0
@@ -1240,7 +1591,9 @@ overrideValue: (aUid, tUid, kind) => get().overrides[overrideKey(aUid, tUid, kin
     get().applyDamage(ls.targetUid, finalTargetWoundsDealt)
     const newW = Math.max(0, prevW - finalTargetWoundsDealt)
     
-    const finalAttackerWoundsDealt = overrides?.attackerWoundsDealt ?? (ls.attackerWoundsDealt ?? 0)
+    const hotDamage = overheatDamage(ls.overheat)
+    const finalAttackerWoundsDealt = (overrides?.attackerWoundsDealt ?? ls.attackerWoundsDealt ?? 0) + hotDamage
+    const previousAttackerWounds = get().tokens.find(t => t.uid === ls.attackerUid)?.wounds ?? 0
     if (finalAttackerWoundsDealt > 0) {
       get().applyDamage(ls.attackerUid, finalAttackerWoundsDealt)
     }
@@ -1276,8 +1629,8 @@ overrideValue: (aUid, tUid, kind) => get().overrides[overrideKey(aUid, tUid, kin
       const atkPack = packOfFaction(attacker.factionId)
       const atkThemeColorRgb = atkPack.faction.theme?.ui?.primaryRgb || '255, 90, 0'
       const atkAvatarUrl = getAvatarUrl(attacker.factionId, attacker.opId)
-      const atkPrevW = attacker.wounds + finalAttackerWoundsDealt
-      const atkNewW = Math.max(0, atkPrevW - finalAttackerWoundsDealt)
+      const atkPrevW = previousAttackerWounds
+      const atkNewW = attacker.wounds
 
       if (atkNewW <= 0) {
         useAnimationStore.getState().playAnimation({
@@ -1325,7 +1678,7 @@ overrideValue: (aUid, tUid, kind) => get().overrides[overrideKey(aUid, tUid, kin
       currentLog: null,
       replayLog: log,
       log: [
-        { id: nextLogId(), kind: 'system' as LogKind, text: `确认伤亡：${ls.targetName} -${finalTargetWoundsDealt}血` + (finalAttackerWoundsDealt > 0 ? `，${ls.attackerUid === ls.targetUid ? '' : '攻击方'} -${finalAttackerWoundsDealt}血` : '') + (markerLog.length ? ` [${markerLog.join(', ')}]` : '') },
+        { id: nextLogId(), kind: 'system' as LogKind, text: `确认伤亡：${ls.targetName} -${finalTargetWoundsDealt}血` + (finalAttackerWoundsDealt > 0 ? `，${ls.attackerUid === ls.targetUid ? '' : '攻击方'} -${finalAttackerWoundsDealt}血` : '') + (ls.overheat ? ` · 过热 D6=${ls.overheat.roll}（命中 ${ls.overheat.hit}+，自伤 ${hotDamage}）` : '') + (markerLog.length ? ` [${markerLog.join(', ')}]` : '') },
         ...s.log
       ]
     }))
@@ -1338,8 +1691,9 @@ overrideValue: (aUid, tUid, kind) => get().overrides[overrideKey(aUid, tUid, kin
     const attacker = s.tokens.find((t) => t.uid === activeUid)
     if (!attacker) return { range: 0, controlRing: null, ownCover: null, targets: [] }
     const placed = s.tokens.filter((t) => t.alive && t.placed)
-    const board = geometryBoard(map, s.heightMode, placed.map(t => geometryPlacement(t, s.heightMode)))
-    const range = combatWeapon(activeUid, 'RANGED')?.profile.range ?? Math.hypot(map.bounds.w, map.bounds.h)
+    const board = currentGeometryBoard(s, map)
+    const weaponRange = combatWeapon(activeUid, 'RANGED')?.profile.range
+    const range = weaponRange ?? Math.hypot(map.bounds.w, map.bounds.h)
     // 1.14 AC2：1" 控制范围圈 + 自身掩护染色（COVER 1" 内→绿；2" 内有他特工→灰）
     const others = placed.filter((t) => t.uid !== attacker.uid).map((t) => t.pos)
     const cf = coverFinding(attacker.pos, board, others)
@@ -1351,10 +1705,10 @@ overrideValue: (aUid, tUid, kind) => get().overrides[overrideKey(aUid, tUid, kin
         .filter((t) => t.alive && t.placed && t.side !== attacker.side)
         .map((t) => {
           const eligibility = validateTarget(
-            geometryPlacement(attacker, s.heightMode),
-            geometryPlacement(t, s.heightMode),
-            range, board, [attacker.pos],
-            { kind: 'SHOOT', findingOverrides: s.findingOverridesFor(attacker.uid, t.uid), targetOrder: t.order === 'CONCEAL' ? 'CONCEALED' : 'ENGAGED', friendlyPlacements: placed.filter(p => p.side === attacker.side && p.uid !== attacker.uid).map(p => geometryPlacement(p, s.heightMode)), vantage: vantageBonus(attacker.uid, t.uid) > 0, coverType: attackCoverType(attacker.uid, t.uid), terrainChoice: s.overrideValue(attacker.uid, t.uid, 'TERRAIN_CHOICE') === 'OBSCURED' ? 'OBSCURED' : 'COVER' },
+            geometryPlacement(attacker, matchHeightMode(s)),
+            geometryPlacement(t, matchHeightMode(s)),
+            weaponRange ?? Infinity, board, [attacker.pos],
+            { kind: 'SHOOT', findingOverrides: s.findingOverridesFor(attacker.uid, t.uid), targetOrder: t.order === 'CONCEAL' ? 'CONCEALED' : 'ENGAGED', friendlyPlacements: placed.filter(p => p.side === attacker.side && p.uid !== attacker.uid).map(p => geometryPlacement(p, matchHeightMode(s))), vantage: vantageBonus(attacker.uid, t.uid) > 0, coverType: attackCoverType(attacker.uid, t.uid), terrainChoice: s.overrideValue(attacker.uid, t.uid, 'TERRAIN_CHOICE') === 'OBSCURED' ? 'OBSCURED' : 'COVER' },
           )
           const value = (kind: 'LOS' | 'COVER' | 'OBSCURED') => eligibility.findings.find(f => f.kind === kind)!
           return { uid: t.uid, pos: t.pos, losFinal: value('LOS').finalValue, losAmbiguous: value('LOS').confidence === 'AMBIGUOUS', obscured: value('OBSCURED').finalValue, cover: value('COVER').finalValue, shootable: eligibility.ok, reasons: eligibility.missing }
@@ -1367,15 +1721,11 @@ overrideValue: (aUid, tUid, kind) => get().overrides[overrideKey(aUid, tUid, kin
     const a = s.tokens.find((t) => t.uid === aUid)
     const t = s.tokens.find((t) => t.uid === tUid)
     if (!map || !a || !t) return false
-    if (s.heightMode === 'elevation' && Math.abs((a.height ?? 0) - (t.height ?? 0)) > 1) return false
-    const board = geometryBoard(map, s.heightMode, s.tokens.filter(x => x.alive && x.placed).map(x => geometryPlacement(x, s.heightMode)))
-    const los = losFinding(a.pos, t.pos, { ...board, terrain: board.terrain.filter(feature => !feature.isDoor) }, { attackerHeight: s.heightMode === 'elevation' ? a.height : 0, targetHeight: s.heightMode === 'elevation' ? t.height : 0 })
     const ov = s.overrides[overrideKey(aUid, tUid, 'LOS')]
-    return engagementFinding(
-      geometryPlacement(a, s.heightMode),
-      geometryPlacement(t, s.heightMode),
-      typeof ov === 'boolean' ? ov : los.finalValue,
-    ).finalValue
+    const mode = matchHeightMode(s)
+    return typeof ov === 'boolean'
+      ? engagementFinding(geometryPlacement(a, mode), geometryPlacement(t, mode), ov).finalValue
+      : tokensInControlRange(a, t, map, mode, s.rulesMode, currentGeometryBoard(s, map).operatives)
   },
   manualDiceNeeded: (kind) => {
     const w = kind === 'SHOOT' ? RANGED : MELEE
@@ -1415,10 +1765,11 @@ overrideValue: (aUid, tUid, kind) => get().overrides[overrideKey(aUid, tUid, kin
     const s = get()
     snapshotId += 1
     const snap: Snapshot = {
-      flow: structuredClone({phase:s.phase, initiative:s.initiative, strategyTurn:s.strategyTurn, strategyPasses:s.strategyPasses, activeStratagems:s.activeStratagems, usedPloys:s.usedPloys, reactionUid:s.reactionUid, reacted:s.reacted, previousInitiative:s.previousInitiative, winner:s.winner}),
+      flow: structuredClone({phase:s.phase, initiative:s.initiative, strategyTurn:s.strategyTurn, strategyPasses:s.strategyPasses, activeStratagems:s.activeStratagems, usedPloys:s.usedPloys, reactionUid:s.reactionUid, reacted:s.reacted, previousInitiative:s.previousInitiative, winner:s.winner, missionScores:s.missionScores}),
       id: snapshotId,
       label,
       tokens: structuredClone(s.tokens),
+      mapPack: s.mapPack,
       vp: { ...s.vp },
       turn: { ...s.turn, operatives: { ...s.turn.operatives } },
       activeEffects: Object.fromEntries(Object.entries(s.activeEffects).map(([k, v]) => [k, v.map((e) => ({ ...e }))])),
@@ -1433,6 +1784,7 @@ overrideValue: (aUid, tUid, kind) => get().overrides[overrideKey(aUid, tUid, kin
       ...snap.flow,
       activationUndo: [], selected: null, dragging: null,
       tokens: structuredClone(snap.tokens),
+      ...(snap.mapPack !== undefined ? { mapPack: snap.mapPack, customTerrain: snap.mapPack?.terrain ?? [] } : {}),
       vp: { ...snap.vp },
       turn: { ...snap.turn, operatives: { ...snap.turn.operatives } },
       activeEffects: Object.fromEntries(Object.entries(snap.activeEffects).map(([k, v]) => [k, v.map((e) => ({ ...e }))])),
@@ -1446,13 +1798,48 @@ overrideValue: (aUid, tUid, kind) => get().overrides[overrideKey(aUid, tUid, kin
     const r = get().replayLog
     if (r) set({ currentLog: r })
   },
-  controlOf: (o) => {
-    const tokens = get().tokens
-    const nA = tokens.filter((t) => t.alive && t.placed && t.side === 'a' && Math.hypot(t.pos.x - o.pos.x, t.pos.y - o.pos.y) <= o.controlRange).length
-    const nB = tokens.filter((t) => t.alive && t.placed && t.side === 'b' && Math.hypot(t.pos.x - o.pos.x, t.pos.y - o.pos.y) <= o.controlRange).length
-    if (nA > nB && nA > 0) return 'a'
-    if (nB > nA && nB > 0) return 'b'
-    return null
+  objectivePresence: (objective) => {
+    const s = get()
+    const elevation = matchHeightMode(s) === 'elevation'
+    const presence = { a: 0, b: 0 }
+    for (const token of s.tokens) {
+      if (!token.alive || !token.placed || (elevation && Math.abs((token.height ?? 0) - (objective.height ?? 0)) > 1e-6)) continue
+      if (Math.hypot(token.pos.x - objective.pos.x, token.pos.y - objective.pos.y) <= objective.controlRange) presence[token.side]++
+    }
+    return presence
+  },
+  controlOf: (objective) => {
+    const { a, b } = get().objectivePresence(objective)
+    return a > b ? 'a' : b > a ? 'b' : null
+  },
+  recordMissionScore: (side, category, delta) => {
+    const s = get()
+    const label = SCORE_CATEGORIES.find(item => item.id === category)?.label
+    if (!s.mission || (s.phase !== 'play' && s.phase !== 'ended') || s.lastShot || s.turn.activeOpId || !label || (delta !== 1 && delta !== -1) || s.missionScores[side][category] + delta < 0) return false
+    const vp = { ...s.vp, [side]: s.vp[side] + delta }
+    const winner = s.phase === 'ended' ? scoreWinner(vp.a, vp.b) : s.winner
+    s.pushSnapshot(`${side.toUpperCase()} 方 · ${label}`)
+    set({
+      missionScores: { ...s.missionScores, [side]: { ...s.missionScores[side], [category]: s.missionScores[side][category] + delta } },
+      vp, winner,
+      log: [{ id: nextLogId(), kind: 'score', text: `${side.toUpperCase()} 方 · ${label} ${delta > 0 ? '+1' : '−1'} VP（手动记分）` }, ...s.log],
+    })
+    return true
+  },
+  recordMissionAction: (uid, label, cost) => {
+    const s = get()
+    const token = s.tokens.find(piece => piece.uid === uid && piece.alive)
+    const op = s.turn.operatives[uid]
+    const name = label.trim()
+    if (!s.mission || s.phase !== 'play' || s.lastShot || s.turn.activeOpId !== uid || !token || token.side !== s.turn.activePlayer || !op ||
+      !name || name.length > 100 || !Number.isInteger(cost) || cost < 0 || op.apUsed + cost > s.effectiveAplOf(uid)) return false
+    if (s.reactionUid === uid && (op.actionsThisActivation.length > 0 || cost !== 1)) return false
+    set({
+      turn: turnReducer(s.turn, { type: 'DO_ACTION', opId: uid, action: 'MISSION', apCost: cost }),
+      activationUndo: [...s.activationUndo, actionUndoEntry(s, token)],
+      log: [{ id: nextLogId(), kind: 'turn', text: `${token.name} · 任务动作 ${name}（${cost} AP，玩家裁定）` }, ...s.log],
+    })
+    return true
   },
   setPushMsg: (pushMsg) => set({ pushMsg }),
   scoreAndEndTP: () => {
@@ -1466,7 +1853,7 @@ overrideValue: (aUid, tUid, kind) => get().overrides[overrideKey(aUid, tUid, kin
     let scoredA = s.vp.a
     let scoredB = s.vp.b
     const events: string[] = []
-    if (map) {
+    if (map && !s.mission && !map.approvedOps2026) {
       for (const o of map.objectives) {
         const ctrl = get().controlOf(o) // P7：读 store 当下 tokens
         if (ctrl === 'a') { scoredA++; events.push(`${o.id} → A`) }
@@ -1481,7 +1868,7 @@ overrideValue: (aUid, tUid, kind) => get().overrides[overrideKey(aUid, tUid, kin
     const ended = next.phase === 'BATTLE_END'
     let winner: string | null = s.winner
     if (ended) {
-      winner = s.mapPack?.objectives.length === 0 && scoredA === 0 && scoredB === 0 ? '训练完成（未记录任务得分）' : scoredA > scoredB ? 'A 胜' : scoredB > scoredA ? 'B 胜' : '平局'
+      winner = !s.mission && (s.mapPack?.objectives.length === 0 || s.mapPack?.approvedOps2026) ? '训练完成（未记录任务得分）' : scoreWinner(scoredA, scoredB)
       newLogs.push({ id: nextLogId(), kind: 'system' as LogKind, text: `战斗结束 → ${winner}（VP A:${scoredA} B:${scoredB}）` })
     }
     // P11：TP 结束计分 push 文案
@@ -1507,7 +1894,9 @@ overrideValue: (aUid, tUid, kind) => get().overrides[overrideKey(aUid, tUid, kin
     set({
       phase: 'map-select',
       mapPack: null,
-      heightMode: 'uniform',
+      rulesMode: 'lite',
+      mission: null,
+      missionScores: emptyMissionScores(),
       deploymentMode: 'rules',
       customTerrain: [],
       tokens: [],

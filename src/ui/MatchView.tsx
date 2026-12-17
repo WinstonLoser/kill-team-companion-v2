@@ -1,8 +1,9 @@
 import { buildMatchTokens, canStartMatch } from '../state/setup'
 import { useState } from 'react'
-import { useMatchStore, type HeightMode } from '../state/matchStore'
+import { useMatchStore } from '../state/matchStore'
 import type { Point, TerrainFeature } from '../geometry'
-import { loadMapPack, mapWithDeploymentMode, type DeploymentMode, type MapPack, type ObjectiveMarker } from '../data/maps'
+import { loadMapPack, mapWithDeploymentMode, type DeploymentMode, type MapPack, type ObjectiveMarker, type RulesMode } from '../data/maps'
+import type { Mission2026 } from '../data/approvedOps2026'
 import { MapSelect } from './match/MapSelect'
 import { TerrainEditor } from './match/TerrainEditor'
 import { DeployPhase } from './match/DeployPhase'
@@ -29,9 +30,9 @@ export function MatchView() {
   const [blankEditing, setBlankEditing] = useState(false)
   const rulesQuery = useRulesQuery()
 
-  function onLoadMap(m: MapPack, heightMode: HeightMode, deploymentMode: DeploymentMode) {
+  function onLoadMap(m: MapPack, rules: RulesMode, deploymentMode: DeploymentMode, mission: Mission2026 | null) {
     if (!canStartMatch()) return
-    loadMap(mapWithDeploymentMode(m, deploymentMode), heightMode, deploymentMode)
+    loadMap(mapWithDeploymentMode(m, deploymentMode), rules, deploymentMode, mission)
     initTokens(buildMatchTokens())
   }
   function onBlank() {

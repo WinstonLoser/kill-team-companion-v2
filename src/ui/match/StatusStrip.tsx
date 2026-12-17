@@ -24,7 +24,7 @@ export function StatusStrip({ prompt, isError, onConfirm, onQueryRule: _onQueryR
 
   return (
     <div className={`status-strip ${active}`} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'nowrap' }}>
-      <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+      <div className="ss-readouts" style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
         <span className="ss-item">转折点 <strong>{turn.turningPoint}/4</strong></span>
         <span className="ss-item">阶段 <strong>{turn.phase === 'ENGAGEMENT' ? '交战' : turn.phase === 'STRATEGY' ? '战略' : turn.phase}</strong></span>
         <span className={`ss-item active-player ${active}`}>主动 <strong>{active.toUpperCase()}</strong></span>
@@ -33,7 +33,7 @@ export function StatusStrip({ prompt, isError, onConfirm, onQueryRule: _onQueryR
         <span className="ss-item vp">VP <strong>A:{vp.a} B:{vp.b}</strong></span>
       </div>
 
-      <div style={{ flex: 1, textAlign: 'center', margin: '0 12px', fontSize: '0.85rem', color: isError ? '#ff4d4f' : '#ffeb3b', fontWeight: isError ? 'bold' : 'normal', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={prompt || '提示：等待操作'}>
+      <div className="ss-prompt" style={{ flex: 1, textAlign: 'center', margin: '0 12px', fontSize: '0.85rem', color: isError ? '#ff4d4f' : '#ffeb3b', fontWeight: isError ? 'bold' : 'normal', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={prompt || '提示：等待操作'}>
         {log && latestStep && !isError ? (
            <><strong>流水线: </strong>{latestStep.summary}</>
         ) : (
@@ -41,7 +41,7 @@ export function StatusStrip({ prompt, isError, onConfirm, onQueryRule: _onQueryR
         )}
       </div>
 
-      <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+      <div className="ss-controls" style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
         {noReady && !turn.activeOpId && !gate.ok && <button onClick={pass}>放弃反应 · 交给对手</button>}
         {onEndTP && (
           <button className="secondary" onClick={onEndTP} style={{ minHeight: '28px', padding: '0 12px', fontSize: '0.8rem' }} disabled={!gate.ok} title={gate.reason ?? "结算得分并进入下一个转折点"}>
@@ -56,7 +56,7 @@ export function StatusStrip({ prompt, isError, onConfirm, onQueryRule: _onQueryR
           {diceSource === 'electronic' ? '电子骰 ⇄' : '物理骰 ⇄'}
         </button>
         {onConfirm && (
-          <button className="primary" disabled={!lastShot} onClick={onConfirm} style={{ minHeight: '28px', padding: '0 12px', fontSize: '0.8rem' }}>
+          <button className="primary" disabled={!lastShot || lastShot.overheat?.roll === null} onClick={onConfirm} style={{ minHeight: '28px', padding: '0 12px', fontSize: '0.8rem' }}>
             确认伤亡 ▶
           </button>
         )}

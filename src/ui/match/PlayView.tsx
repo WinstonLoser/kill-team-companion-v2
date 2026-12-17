@@ -1,12 +1,12 @@
 import { useState, useRef, useEffect, useMemo } from 'react'
 import { DungeonMasterOverlay } from '../components/DungeonMaster/DungeonMasterOverlay'
-import { useMatchStore, getMatchOperativeData, combatWeapon, vantageBonus, attackCoverType, geometryBoard, geometryPlacement, type MatchToken } from '../../state/matchStore'
+import { useMatchStore, matchHeightMode, getMatchOperativeData, combatWeapon, vantageBonus, geometryBoard, geometryPlacement, overheatDamage, tokensInControlRange, type AttackKind, type MatchToken, type ShotTerrain } from '../../state/matchStore'
 import type { ActionType } from '../../state/turnStateMachine'
-import { circlesOverlap, circleHitsBlockingTerrain, pointInPolygon, validateTarget, sharedCoverObscuredTerrain, type Point } from '../../geometry'
+import { circlesOverlap, circleHitsBlockingTerrain, pointInPolygon, sharedCoverObscuredTerrain, type Point } from '../../geometry'
 import { Board, BoardLegend, SCALE, type LosLine, type ObjControl } from './Board'
 import { StatusStrip } from './StatusStrip'
 import { UnitPanel } from './UnitPanel'
-import { ActionBar } from './ActionBar'
+import { ActionBar, type AttackChoice } from './ActionBar'
 import { LogPanel } from './LogPanel'
 import { CombatResolver } from '../components/Combat/CombatResolver'
 import { OperativeCard } from '../components/OperativeCard/OperativeCard'
@@ -18,23 +18,33 @@ import { DamageResolutionPanel } from '../components/Combat/DamageResolutionPane
 import { type RollContext } from '../../dice/source'
 import { playerRulingRules } from '../weaponDisplay'
 import { VolkusTerrainPanel } from './VolkusTerrainPanel'
-import { evaluateElevationMove } from '../../geometry/elevationMove'
-import { createPlanarReachability, type PlanarRoute } from '../../geometry/planarMove'
+import { evaluateElevationRoute, type ElevationStep } from '../../geometry/elevationMove'
+import { createPlanarReachability, type MoveAction, type PlanarRoute } from '../../geometry/planarMove'
 import { useVisualFxStore } from '../../state/visualFxStore'
 import { StatusBadge } from '../components/StatusBadge/StatusBadge'
+import { rulesModeLabel } from '../../data/maps'
+import { MissionScoreboard } from './MissionScoreboard'
+
+interface ShootingSequence {
+  targets: string[]
+  index: number
+  blastTerrain?: ShotTerrain
+}
 
 // 对局主界面（1.13-1.16）。AR-9：UI 只 dispatch intent + 读 store，不直接调引擎/几何/骰源。
 // 一击结算经 matchStore.resolveAttack；几何可视化经 store.attackViz；翻转经 store.setOverride。
 
-function clampPos(p: Point): Point {
+function clampPos(p: Point, radius: number): Point {
   const b = useMatchStore.getState().mapPack?.bounds ?? { w: 30, h: 20 }
-  return { x: Math.max(0.5, Math.min(b.w - 0.5, p.x)), y: Math.max(0.5, Math.min(b.h - 0.5, p.y)) }
+  return { x: Math.max(radius, Math.min(b.w - radius, p.x)), y: Math.max(radius, Math.min(b.h - radius, p.y)) }
 }
 
 export function PlayView({ onQueryRule }: { onQueryRule: (hint: string) => void }) {
   const mapPack = useMatchStore((s) => s.mapPack)
-  const heightMode = useMatchStore((s) => s.heightMode)
+  const heightMode = useMatchStore(matchHeightMode)
+  const rulesMode = useMatchStore(s => s.rulesMode)
   const maplessMode = useMatchStore((s) => s.maplessMode)
+  const terminalLayout = !maplessMode && (mapPack?.mapId.startsWith('volkus-') || mapPack?.approvedOps2026?.killzone === 'volkus')
   const tokens = useMatchStore((s) => s.tokens)
   const turn = useMatchStore((s) => s.turn)
   const selected = useMatchStore((s) => s.selected)
@@ -57,6 +67,7 @@ export function PlayView({ onQueryRule }: { onQueryRule: (hint: string) => void 
   const rewindToSnapshot = useMatchStore((s) => s.rewindToSnapshot)
   const snapshots = useMatchStore((s) => s.snapshots)
   const controlOf = useMatchStore((s) => s.controlOf)
+  const objectivePresence = useMatchStore(s => s.objectivePresence)
   const pushMsg = useMatchStore((s) => s.pushMsg)
   const setPushMsg = useMatchStore((s) => s.setPushMsg)
   const viewport = useMatchStore((s) => s.viewport)
@@ -93,6 +104,8 @@ export function PlayView({ onQueryRule }: { onQueryRule: (hint: string) => void 
     return () => observer.disconnect()
   }, [boardWidth, boardHeight, setViewport])
   const confirmCasualties = useMatchStore((s) => s.confirmCasualties)
+  const spendCommandReroll = useMatchStore((s) => s.spendCommandReroll)
+  const recordOverheatRoll = useMatchStore((s) => s.recordOverheatRoll)
   const diceSource = useMatchStore((s) => s.diceSource)
   const setIntercept = useMatchStore((s) => s.setIntercept)
   const emitBoardFx = useVisualFxStore(s => s.emitBoardFx)
@@ -108,6 +121,8 @@ export function PlayView({ onQueryRule }: { onQueryRule: (hint: string) => void 
     attacker: MatchToken;
     target: MatchToken;
     kind: 'SHOOT' | 'MELEE';
+    throughDoor: boolean;
+    sequence?: ShootingSequence;
     atkCount: number;
     atkContext: any
     atkTheme: any
@@ -122,22 +137,31 @@ export function PlayView({ onQueryRule }: { onQueryRule: (hint: string) => void 
     defSave: number;
     defWounds: number;
   } | null>(null)
-  const [hoverInch, setHoverInch] = useState<string | null>(null)
   const [previewPosition, setPreviewPosition] = useState<{uid:string;pos:Point}|null>(null)
   const [moveRoute, setMoveRoute] = useState<PlanarRoute | null>(null)
+  const [waypoints, setWaypoints] = useState<ElevationStep[]>([])
+  const [hatchWaypoint, setHatchWaypoint] = useState<{ point: Point; featureId: string } | null>(null)
   const [destinationHeight, setDestinationHeight] = useState(0)
   const [pendingMove, setPendingMove] = useState<ActionType | null>(null)
-  const [pendingAttack, setPendingAttack] = useState<'SHOOT' | 'FIGHT' | null>(null)
+  const [pendingAttack, setPendingAttack] = useState<AttackChoice | null>(null)
   const [hoverTargetUid, setHoverTargetUid] = useState<string | null>(null)
-  const [pendingTerrainChoice, setPendingTerrainChoice] = useState<{ attacker: MatchToken; target: MatchToken } | null>(null)
+  const [pendingTerrainChoice, setPendingTerrainChoice] = useState<{ attacker: MatchToken; target: MatchToken; sequence?: ShootingSequence } | null>(null)
+  const [spreadChoice, setSpreadChoice] = useState<{ attacker: MatchToken; target: MatchToken; kind: 'Blast' | 'Torrent'; distance: number; uids: string[]; ordered: string[] } | null>(null)
+  const [resolvedSequence, setResolvedSequence] = useState<ShootingSequence | undefined>()
+  const hatchTargets = useMatchStore(s => s.hatchTargets)
+  const operateHatch = useMatchStore(s => s.operateHatch)
+  const breachTargets = useMatchStore(s => s.breachTargets)
+  const [breachRoll, setBreachRoll] = useState<{ uid: string; featureId: string; targets: MatchToken[]; dice: Record<string, number> } | null>(null)
+  const [manualSecondary, setManualSecondary] = useState<{ attacker: MatchToken; target: MatchToken; sequence: ShootingSequence } | null>(null)
   const [moveOrigin, setMoveOrigin] = useState<Point | null>(null) // 移动起点（arm 时捕获，confirm/cancel 前不变）
   const [movePreview, setMovePreview] = useState<boolean>(false) // 拖动后待确认
   const [showDataCardUid, setShowDataCardUid] = useState<string | null>(null)
   const [showDungeonMaster, setShowDungeonMaster] = useState(false)
   const [showFullLog, setShowFullLog] = useState<boolean>(false)
 
-  useEffect(() => { setPreviewPosition(null); setMoveRoute(null); setPendingMove(null); setMoveOrigin(null); setMovePreview(false); setDestinationHeight(0); setHoverTargetUid(null) }, [selected])
+  useEffect(() => { setPreviewPosition(null); setMoveRoute(null); setPendingMove(null); setMoveOrigin(null); setMovePreview(false); setDestinationHeight(0); setHoverTargetUid(null); setWaypoints([]); setHatchWaypoint(null) }, [selected])
   const active = tokens.find((t) => t.uid === selected) ?? null
+  const hatchMoveAction = rulesMode === 'full' && mapPack?.approvedOps2026?.killzone === 'tomb-world' && (pendingMove === 'MOVE' || pendingMove === 'DASH') ? pendingMove : null
   const selectedOp = active ? turn.operatives[active.uid] : undefined
   const activated = active ? turn.activeOpId === active.uid : false
   const canSelect = active ? active.side === turn.activePlayer : false
@@ -151,20 +175,27 @@ export function PlayView({ onQueryRule }: { onQueryRule: (hint: string) => void 
         : !activated
           ? `${active.name}：先激活才能行动`
           : pendingMove
-            ? `${active.name} · ${pendingMove === 'MOVE' ? '转移' : pendingMove === 'DASH' ? '冲刺' : pendingMove === 'FALL_BACK' ? '后撤' : '冲锋'}：${moveRoute ? `${moveRoute.cost}/${actionMaxDist(active.uid, pendingMove)}″${moveRoute.ok ? ' · 可确认' : ` · ${moveRoute.reason ?? '落点不可达'}`}` : '拖拽特工到绿色可达区域'}`
+            ? `${active.name} · ${pendingMove === 'MOVE' ? '转移' : pendingMove === 'DASH' ? '冲刺' : pendingMove === 'FALL_BACK' ? '后撤' : '冲锋'}：${moveRoute ? `${moveRoute.cost}/${actionMaxDist(active.uid, pendingMove)}″${moveRoute.ok ? ' · 可确认' : ` · ${moveRoute.reason ?? '落点不可达'}`}` : heightMode === 'elevation' ? '选高度后点击落点，或拖动特工' : '拖拽特工到绿色可达区域'}`
             : pendingAttack
-              ? `${active.name} · ${pendingAttack === 'SHOOT' ? '射击' : '近战'} 已选：点敌方目标（再点取消）`
+              ? `${active.name} · ${pendingAttack === 'SHOOT' ? '射击' : pendingAttack === 'DOOR_FIGHT' ? '隔门近战' : '近战'} 已选：点敌方目标（再点取消）`
               : `${active.name} 已激活：选命令 + 选行动`
 
   const apl = active ? effectiveAplOf(active.uid) : 0
   // 各行动合法性（激活后才需算）
   const canDo = (() => {
-    const z: Record<ActionType, boolean> = { MOVE: false, DASH: false, FALL_BACK: false, CHARGE: false, SHOOT: false, FIGHT: false }
+    const z: Record<ActionType, boolean> = { MOVE: false, DASH: false, FALL_BACK: false, CHARGE: false, SHOOT: false, FIGHT: false, OPERATE_HATCH: false, BREACH: false, MISSION: false }
     if (active && activated) (['MOVE', 'DASH', 'FALL_BACK', 'CHARGE', 'SHOOT', 'FIGHT'] as ActionType[]).forEach((a) => { z[a] = checkAction(active.uid, a).ok })
     return z
   })()
   const log = useMatchStore((s) => s.log)
+  const canDoorFight = Boolean(active && activated && useMatchStore.getState().doorFightTargets(active.uid).some(uid => checkAction(active.uid, 'FIGHT', uid).ok))
   const latestLog = log.length > 0 ? log[0] : null
+
+  function pickAttack(kind: AttackChoice) {
+    cancelMove()
+    setHoverTargetUid(null)
+    setPendingAttack(previous => previous === kind ? null : kind)
+  }
 
   const actionBarProps = {
     active: turn.activePlayer,
@@ -176,11 +207,12 @@ export function PlayView({ onQueryRule }: { onQueryRule: (hint: string) => void 
     apl,
     apUsed: selectedOp?.apUsed ?? 0,
     canDo,
+    canDoorFight,
     actionCosts: Object.fromEntries(Object.keys(canDo).map(a => [a, active ? useMatchStore.getState().actionCostOf(active.uid,a as ActionType) : 1])) as Record<ActionType,number>,
     pendingMove,
     pendingAttack,
     hasLastShot: Boolean(lastShot),
-    movePreview: movePreview && active && moveOrigin !== null,
+    movePreview: movePreview && active !== null && moveOrigin !== null,
     onActivate: () => {
       if (active) {
         activate(active.uid, active.side)
@@ -191,20 +223,16 @@ export function PlayView({ onQueryRule }: { onQueryRule: (hint: string) => void 
     onPickMove: pickMove,
     onConfirmMove: confirmMove,
     onCancelMove: cancelMove,
-    onPickAttack: (k: 'SHOOT' | 'FIGHT') => {
-      setPreviewPosition(null)
-      setHoverTargetUid(null)
-      setPendingAttack((prev) => (prev === k ? null : k))
-      setPendingMove(null); setMoveOrigin(null); setMovePreview(false)
-    },
+    onPickAttack: pickAttack,
+    onPickDoorFight: () => pickAttack('DOOR_FIGHT'),
     onUndoAction: () => {cancelMove();undoAction()},
     canUndoAction: activationUndo.length > 0,
     onEndActivation: () => { 
       if (active) { 
-        setPreviewPosition(null);
+        cancelMove()
         endActivation(active.uid); 
         pushLog('turn', `${active.name} 结束激活`); 
-        setSelected(null); setPendingMove(null); setPendingAttack(null); setMoveOrigin(null); setMovePreview(false) 
+        setSelected(null); setPendingAttack(null)
       } 
     },
     onEndTP: () => scoreAndEndTP(),
@@ -219,24 +247,18 @@ export function PlayView({ onQueryRule }: { onQueryRule: (hint: string) => void 
     if (action === 'CHARGE') return m + 2
     return m // MOVE / FALL_BACK
   }
-  function horizontalAllowance(uid: string, action: ActionType, currentHeight: number): number {
-    const difference = heightMode === 'elevation' ? destinationHeight - currentHeight : 0
-    const verticalCost = difference > 0 ? Math.max(2, Math.ceil(difference)) : difference < 0 ? Math.max(0, Math.ceil(-difference - 2)) : 0
-    return Math.max(0, actionMaxDist(uid, action) - verticalCost)
-  }
 
   // ===== 目标控制（1.16）— 读 store.controlOf（P7：store 当下 tokens） =====
   const objControl: ObjControl[] = mapPack ? mapPack.objectives.map((o) => {
-    const nA = tokens.filter((t) => t.alive && t.placed && t.side === 'a' && Math.hypot(t.pos.x - o.pos.x, t.pos.y - o.pos.y) <= o.controlRange).length
-    const nB = tokens.filter((t) => t.alive && t.placed && t.side === 'b' && Math.hypot(t.pos.x - o.pos.x, t.pos.y - o.pos.y) <= o.controlRange).length
-    return { id: o.id, ctrl: controlOf(o), nA, nB }
+    const { a, b } = objectivePresence(o)
+    return { id: o.id, ctrl: controlOf(o), nA: a, nB: b }
   }) : []
 
   // ===== 几何可视化（1.14）— 读 store.attackViz（AR-9：不在 UI 调 geometry） =====
   const showViz = active && activated && active.side === turn.activePlayer && !interacting
   const viz = showViz ? attackViz(active!.uid) : { range: 0, controlRing: null, ownCover: null, targets: [] }
   // 移动范围指示器（武装移动行动时显示，优先于武器射程环）
-  const moveRing = heightMode === 'elevation' && active && pendingMove && moveOrigin ? { center: moveOrigin, r: horizontalAllowance(active.uid, pendingMove, active.height ?? 0) } : null
+  const moveRing = heightMode === 'elevation' && active && pendingMove && moveOrigin ? { center: moveOrigin, r: actionMaxDist(active.uid, pendingMove) } : null
   const rangeRing = pendingMove && heightMode !== 'elevation' ? null : moveRing ?? (showViz ? { center: active!.pos, r: viz.range } : null)
   const planarReach = useMemo(() => mapPack && heightMode !== 'elevation' && active && pendingMove && moveOrigin && !maplessMode
     ? createPlanarReachability({
@@ -253,7 +275,7 @@ export function PlayView({ onQueryRule }: { onQueryRule: (hint: string) => void 
     return {
       uid: tg.uid,
       target: tg.pos,
-      stroke: !tg.losFinal ? '#ff5c5c' : !tg.shootable ? '#f59e0b' : tg.obscured ? '#c084fc' : '#39d98a',
+      stroke: !tg.losFinal ? '#ff5c5c' : !tg.shootable ? '#f59e0b' : tg.obscured ? '#c084fc' : terminalLayout ? '#eebc62' : '#39d98a',
       dash: tg.obscured ? '2 4' : tg.losAmbiguous ? '4 3' : 'none',
       opacity: 0.8,
       fromHeight: heightMode === 'elevation' ? active?.height ?? 0 : undefined,
@@ -261,6 +283,7 @@ export function PlayView({ onQueryRule }: { onQueryRule: (hint: string) => void 
     }
   }).filter((x): x is NonNullable<typeof x> => x !== null)
   const hoverTarget = tokens.find(t => t.uid === hoverTargetUid && t.side !== active?.side) ?? null
+  const terminalShotTarget = hoverTargetUid ?? viz.targets.find(target => target.shootable)?.uid ?? null
 
   // ===== 一击交互（1.13 T4）— dispatch intent =====
   function onClickToken(t: MatchToken) {
@@ -277,7 +300,7 @@ export function PlayView({ onQueryRule }: { onQueryRule: (hint: string) => void 
     }
     // 已装填射击/近战 → 直接走该 kind
     if (pendingAttack) {
-      runKind(active, t, pendingAttack === 'SHOOT' ? 'SHOOT' : 'MELEE')
+      runKind(active, t, pendingAttack === 'FIGHT' ? 'MELEE' : pendingAttack)
       setPendingAttack(null)
       return
     }
@@ -293,27 +316,38 @@ export function PlayView({ onQueryRule }: { onQueryRule: (hint: string) => void 
     runKind(attacker, target, 'SHOOT')
   }
 
-  function runKind(attacker: MatchToken, target: MatchToken, kind: 'SHOOT' | 'MELEE') {
-    if (kind === 'SHOOT' && heightMode === 'elevation' && !maplessMode && mapPack &&
-      useMatchStore.getState().overrideValue(attacker.uid, target.uid, 'TERRAIN_CHOICE') === undefined &&
+  function runKind(attacker: MatchToken, target: MatchToken, kind: AttackKind, sequence?: ShootingSequence) {
+    const match = useMatchStore.getState()
+    const continuation = Boolean(sequence && sequence.index > 0)
+    const inheritedTerrain = continuation ? sequence?.blastTerrain : undefined
+    if (kind === 'SHOOT' && !inheritedTerrain && heightMode === 'elevation' && !maplessMode && mapPack &&
+      match.overrideValue(attacker.uid, target.uid, 'TERRAIN_CHOICE') === undefined &&
       sharedCoverObscuredTerrain(
         geometryPlacement(attacker, heightMode),
         geometryPlacement(target, heightMode),
-        geometryBoard(mapPack, heightMode),
+        geometryBoard(mapPack, heightMode, [], rulesMode),
       )) {
-      setPendingTerrainChoice({ attacker, target })
+      setPendingTerrainChoice({ attacker, target, sequence })
       return
     }
     // 预校验射程和LOS，如果超出射程，不弹骰子界面直接提示且不扣除AP
-    const legality = useMatchStore.getState().checkAttackLegality({ attackerUid: attacker.uid, targetUid: target.uid, kind })
+    const legality = inheritedTerrain ? { ok: true } : match.checkAttackLegality({ attackerUid: attacker.uid, targetUid: target.uid, kind })
     if (!legality.ok) {
-      useMatchStore.getState().clearOverride(`${attacker.uid}>${target.uid}>TERRAIN_CHOICE`)
+      match.clearOverride(`${attacker.uid}>${target.uid}>TERRAIN_CHOICE`)
+      if (continuation) undoAction()
       setIntercept({ title: '无法攻击', reasons: legality.missing ?? [] })
       return
     }
+    if (kind === 'SHOOT' && !sequence) {
+      const spread = match.spreadTargets(attacker.uid, target.uid)
+      if (spread?.uids.length) {
+        setSpreadChoice({ ...spread, attacker, target, ordered: spread.kind === 'Torrent' ? [target.uid] : [] })
+        return
+      }
+    }
 
     // 行动消费 AP（SHOOT→SHOOT，MELEE→FIGHT）；不通过则拦截
-    const actR = doAction(attacker.uid, kind === 'SHOOT' ? 'SHOOT' : 'FIGHT')
+    const actR = continuation ? { ok: true } : doAction(attacker.uid, kind === 'SHOOT' ? 'SHOOT' : 'FIGHT', kind === 'DOOR_FIGHT' ? target.uid : undefined)
     if (!actR.ok) { useMatchStore.getState().clearOverride(`${attacker.uid}>${target.uid}>TERRAIN_CHOICE`); setIntercept({ title: '行动不可用', reasons: [actR.reason ?? '未知'] }); return }
 
     // 获取攻击者的武器和属性，唤出 DiceInterface
@@ -333,7 +367,7 @@ export function PlayView({ onQueryRule }: { onQueryRule: (hint: string) => void 
     // 防御方数据准备 (近战时使用其武器；射击时防御方使用 save 值作为目标，防守骰数固定3或根据规则)
     const defCount = kind === 'SHOOT' ? Math.max(0,3 - Number(weapon.profile.weaponRules.find(r => /^Piercing \d/i.test(r))?.match(/\d+/)?.[0] ?? 0)) : (defWeapon?.profile.attacks ?? 0)
     let defContext: any = { hitTarget: 3, critTarget: 6 }
-    if (kind === 'MELEE' && defWeapon) {
+    if (kind !== 'SHOOT' && defWeapon) {
       const defLethal = defWeapon.profile.weaponRules?.find((r: string) => r.startsWith('Lethal '))
       const defCritTarget = defLethal ? parseInt(defLethal.replace('Lethal ', '')) || 6 : 6
       defContext = { hitTarget: defWeapon.profile.hit, critTarget: defCritTarget }
@@ -346,18 +380,9 @@ export function PlayView({ onQueryRule }: { onQueryRule: (hint: string) => void 
     let atkRetainedDice: import('../../dice/source').DiceRoll[] = []
 
     if (kind === 'SHOOT') {
-      const coverType = attackCoverType(attacker.uid, target.uid)
+      const { coverType, obscured: isObscured } = inheritedTerrain ?? match.shootingTerrain(attacker.uid, target.uid)
+      const hasCover = coverType !== 'NONE'
       const vantage = vantageBonus(attacker.uid, target.uid)
-      const match = useMatchStore.getState()
-      const board = mapPack ? geometryBoard(mapPack, heightMode) : { terrain: [], operatives: [] }
-      const geometry = validateTarget(
-        geometryPlacement(attacker, heightMode),
-        geometryPlacement(target, heightMode),
-        weapon.profile.range ?? Math.hypot(mapPack?.bounds.w ?? 30, mapPack?.bounds.h ?? 22), board, [attacker.pos],
-        { findingOverrides: match.findingOverridesFor(attacker.uid, target.uid), terrainChoice: match.overrideValue(attacker.uid, target.uid, 'TERRAIN_CHOICE') === 'OBSCURED' ? 'OBSCURED' : 'COVER' },
-      )
-      const isObscured = geometry.findings.find(f => f.kind === 'OBSCURED')?.finalValue ?? false
-      const hasCover = geometry.findings.find(f => f.kind === 'COVER')?.finalValue ?? false
       const accurateWeapon = Number(weapon.profile.weaponRules.find(r => /^Accurate \d+/i.test(r))?.match(/\d+/)?.[0] ?? 0)
       const accurate = Math.min(2, accurateWeapon + (target.order === 'ENGAGE' ? vantage : 0))
       atkRetainedDice = Array.from({ length: Math.min(weapon.profile.attacks, accurate) }, () => ({ nat: context.hitTarget as 1 | 2 | 3 | 4 | 5 | 6, grade: 'NORMAL', isRetained: true }))
@@ -375,7 +400,7 @@ export function PlayView({ onQueryRule }: { onQueryRule: (hint: string) => void 
 
     setPendingAsk(null)
     setCombatCollect({
-      attacker, target, kind,
+      attacker, target, kind: kind === 'SHOOT' ? 'SHOOT' : 'MELEE', throughDoor: kind === 'DOOR_FIGHT', sequence,
       atkCount: weapon.profile.attacks,
       atkContext: context,
       atkTheme: atkPack?.faction.theme?.dice || { baseColor: '#1e1e1e', pipColor: '#e0e0e0' },
@@ -398,20 +423,89 @@ export function PlayView({ onQueryRule }: { onQueryRule: (hint: string) => void 
     if (last) rewindToSnapshot(last.id)
   }
 
+  function cancelShotSequence() {
+    setResolvedSequence(undefined)
+    undoPending()
+  }
+
+  function confirmShot(overrides?: Parameters<typeof confirmCasualties>[0]) {
+    if (!lastShot || lastShot.overheat?.roll === null) return
+    setResolvedSequence(undefined)
+    confirmCasualties(overrides)
+    if (!resolvedSequence) return
+    const index = resolvedSequence.index + 1
+    const next = resolvedSequence.targets[index]
+    if (!next) return
+    const current = useMatchStore.getState().tokens
+    const attacker = current.find(t => t.uid === lastShot.attackerUid)
+    const target = current.find(t => t.uid === next)
+    if (!attacker || !target) return
+    const nextSequence = { ...resolvedSequence, index }
+    if (maplessMode && !resolvedSequence.blastTerrain) {
+      setManualSecondary({ attacker, target, sequence: nextSequence })
+    } else runKind(attacker, target, 'SHOOT', nextSequence)
+  }
+
+  function evaluateBoardRoute(token: MatchToken, origin: Point, destination: Point, height: number, action: MoveAction, final = false) {
+    if (hatchWaypoint && hatchMoveAction) return useMatchStore.getState().hatchMoveRoute(token.uid, hatchMoveAction, hatchWaypoint.point, hatchWaypoint.featureId, destination)
+    if (planarReach) return planarReach.routeTo(destination)
+    if (!mapPack || heightMode !== 'elevation') return null
+    const map = mapPack
+    const others = tokens.filter(other => other.uid !== token.uid && other.alive && other.placed)
+    const enemies = others.filter(other => other.side !== token.side)
+    const route = evaluateElevationRoute({
+      map, radius: token.baseRadius, allowance: actionMaxDist(token.uid, action), action,
+      route: [{ ...origin, height: token.height ?? 0 }, ...waypoints, { ...destination, height }],
+      obstructionAt: step => {
+        if (enemies.some(other => Math.abs((other.height ?? 0) - step.height) < 1e-6 && circlesOverlap(step, token.baseRadius, other.pos, other.baseRadius))) return '底座不能穿过敌方特工'
+        if (action !== 'CHARGE' && action !== 'FALL_BACK' && enemies.some(other => tokensInControlRange({ ...token, pos: step, height: step.height }, other, map, 'elevation', rulesMode))) return '转移与冲刺不能穿过敌方控制范围'
+      },
+    })
+    if (!route.ok) return route
+    if (others.some(other => Math.abs((other.height ?? 0) - height) < 1e-6 && circlesOverlap(destination, token.baseRadius, other.pos, other.baseRadius))) {
+      return { ...route, ok: false, reason: '落点与其他特工底座重叠' }
+    }
+    if (final) {
+      const engaged = enemies.some(enemy => tokensInControlRange({ ...token, pos: destination, height }, enemy, map, 'elevation', rulesMode))
+      if (action === 'CHARGE' && !engaged) return { ...route, ok: false, reason: '冲锋须结束在敌方控制范围内' }
+      if (action === 'FALL_BACK' && engaged) return { ...route, ok: false, reason: '后撤必须结束在所有敌方控制范围以外' }
+    }
+    return route
+  }
+
+  function previewMove(destination: Point, height = destinationHeight) {
+    if (!active || !moveOrigin || !pendingMove) return
+    setPreviewPosition({ uid: active.uid, pos: destination })
+    setMoveRoute(evaluateBoardRoute(active, moveOrigin, destination, height, pendingMove as MoveAction))
+  }
+
   function onPointerMove(p: Point) {
     if (dragging && moveOrigin && pendingMove) {
       // 保留最大距离硬限制；统一高度时展示由障碍物和底座决定的实际可达区域。
-      const max = active ? horizontalAllowance(dragging, pendingMove, active.height ?? 0) : actionMaxDist(dragging, pendingMove)
+      const max = actionMaxDist(dragging, pendingMove)
       const dx = p.x - moveOrigin.x, dy = p.y - moveOrigin.y
       const dist = Math.hypot(dx, dy)
       const cl = dist > max ? { x: moveOrigin.x + (dx / dist) * max, y: moveOrigin.y + (dy / dist) * max } : p
-      const destination = clampPos(cl)
-      setPreviewPosition({uid:dragging,pos:destination})
-      const total = actionMaxDist(dragging, pendingMove)
-      const projected = planarReach ? planarReach.routeTo(destination) : mapPack && active ? evaluateElevationMove({ map: mapPack, from: moveOrigin, to: destination, fromHeight: active.height ?? 0, toHeight: heightMode === 'elevation' ? destinationHeight : 0, radius: active.baseRadius, allowance: total, action: pendingMove as 'MOVE' | 'DASH' | 'FALL_BACK' | 'CHARGE' }) : null
-      setMoveRoute(planarReach ? projected as PlanarRoute : null)
-      setHoverInch(`${pendingMove === 'DASH' ? '冲刺' : pendingMove === 'CHARGE' ? '冲锋' : pendingMove === 'FALL_BACK' ? '后撤' : '转移'} ${projected?.cost ?? Math.ceil(Math.min(dist, max))}/${total}″${projected && !projected.ok ? ` · ${projected.reason ?? '请调整落点'}` : planarReach && (projected as PlanarRoute)?.path.length > 2 ? ' · 已规划绕行' : ''}`)
+      const destination = clampPos(cl, active?.baseRadius ?? .5)
+      previewMove(destination)
     }
+  }
+  function addWaypoint() {
+    if (!previewPosition || !moveRoute?.ok || waypoints.length >= 12) return
+    setWaypoints(previous => [...previous, { ...previewPosition.pos, height: destinationHeight }])
+    setIntercept(null)
+  }
+
+  function removeWaypoint() {
+    if (!active || !moveOrigin) return
+    const retained = waypoints.slice(0, -1)
+    const last = retained.at(-1) ?? { ...moveOrigin, height: active.height ?? 0 }
+    setWaypoints(retained)
+    setDestinationHeight(last.height)
+    setPreviewPosition(retained.length ? { uid: active.uid, pos: last } : null)
+    setMoveRoute(null)
+    setMovePreview(retained.length > 0)
+    setIntercept(null)
   }
   function onPointerUp() {
     if (dragging) {
@@ -421,7 +515,6 @@ export function PlayView({ onQueryRule }: { onQueryRule: (hint: string) => void 
         if (d > 0.1 || (heightMode === 'elevation' && destinationHeight !== (t.height ?? 0))) setMovePreview(true) // 待确认：不立即消费 AP，可再拖
       }
       setDragging(null)
-      setHoverInch(null)
     }
   }
   // 确认移动：校验落点 → 消费 AP；失败回退到起点
@@ -430,41 +523,26 @@ export function PlayView({ onQueryRule }: { onQueryRule: (hint: string) => void 
     const t = previewPosition?.uid === active.uid ? {...active,pos:previewPosition.pos} : active
     const isMapless = useMatchStore.getState().maplessMode
     const targetHeight = heightMode === 'elevation' ? destinationHeight : 0
+    if (hatchWaypoint && hatchMoveAction) {
+      const route = useMatchStore.getState().moveThroughHatch(active.uid, hatchMoveAction, hatchWaypoint.point, hatchWaypoint.featureId, t.pos)
+      if (!route.ok) { setIntercept({ title: '移动路径不可通行', reasons: [route.reason ?? '请重新选择落点'] }); return }
+      emitBoardFx({ kind: 'MOVE', uid: t.uid, factionId: t.factionId, from: moveOrigin, to: t.pos, path: route.path, durationMs: 700 })
+      setIntercept(null)
+      cancelMove()
+      return
+    }
+    const verdict = evaluateBoardRoute(active, moveOrigin, t.pos, targetHeight, pendingMove as MoveAction, true)
     
-    if (!isMapless) {
-      if (mapPack) {
-        const verdict = planarReach ? planarReach.routeTo(t.pos) : evaluateElevationMove({ map: mapPack, from: moveOrigin, to: t.pos, fromHeight: active.height ?? 0, toHeight: targetHeight, radius: t.baseRadius, allowance: actionMaxDist(t.uid, pendingMove)!, action: pendingMove as 'MOVE' | 'DASH' | 'FALL_BACK' | 'CHARGE' })
-        if (!verdict.ok) { setIntercept({ title: '移动路径不可通行', reasons: [verdict.reason ?? '请重新选择落点'] }); return }
-      }
-      if (!planarReach) {
-      const distance = Math.hypot(t.pos.x - moveOrigin.x, t.pos.y - moveOrigin.y)
-      const steps = Math.max(1,Math.ceil(distance / 0.1))
-      const rising = targetHeight > (active.height ?? 0)
-      const falling = targetHeight < (active.height ?? 0)
-      const transitionPlatform = mapPack?.platforms?.find(p => p.height === (rising ? targetHeight : active.height ?? 0) && pointInPolygon(rising ? t.pos : moveOrigin, p.polygon))
-      for(let i=1;i<=steps;i++) {
-        const p={x:moveOrigin.x+(t.pos.x-moveOrigin.x)*i/steps,y:moveOrigin.y+(t.pos.y-moveOrigin.y)*i/steps}
-        const insidePlatform = transitionPlatform ? pointInPolygon(p, transitionPlatform.polygon) : false
-        const pathHeight = rising ? (insidePlatform ? targetHeight : active.height ?? 0) : falling ? (insidePlatform ? active.height ?? 0 : targetHeight) : targetHeight
-        if(mapPack && (p.x < t.baseRadius || p.y < t.baseRadius || p.x > mapPack.bounds.w-t.baseRadius || p.y > mapPack.bounds.h-t.baseRadius)) {
-          setIntercept({title:'移动路径不可通行',reasons:['请沿无墙体的直线路径移动，并保持底座完全位于战场内']});return
-        }
-        if (tokens.some(e => e.alive && e.placed && e.side !== t.side && Math.abs((e.height ?? 0) - pathHeight) < 1 && circlesOverlap(p, t.baseRadius, e.pos, e.baseRadius))) {
-          setIntercept({ title: '移动路径不可通行', reasons: ['底座不能穿过敌方特工'] }); return
-        }
-        if(pendingMove !== 'CHARGE' && pendingMove !== 'FALL_BACK' && tokens.some(e=>e.alive && e.placed && e.side!==t.side && Math.abs((e.height ?? 0) - pathHeight) <= 1 && Math.hypot(e.pos.x-p.x,e.pos.y-p.y)<=e.baseRadius+t.baseRadius+1)) {
-          setIntercept({title:'移动进入敌方控制范围',reasons:['转移与冲刺不能穿过敌方控制范围；接敌请使用冲锋']});return
-        }
-      }
-      }
-      if (pendingMove === 'CHARGE') {
-        const inEng = tokens.some((e) => e.alive && e.placed && e.side !== t.side && Math.abs((e.height ?? 0) - targetHeight) <= 1 && Math.hypot(e.pos.x - t.pos.x, e.pos.y - t.pos.y) <= t.baseRadius + e.baseRadius + 1)
-        if (!inEng) { setIntercept({ title: '冲锋非法', reasons: ['冲锋须结束在敌方 1" 控制范围内'] }); return }
-      }
-      if (pendingMove === 'FALL_BACK' && tokens.some(e => e.alive && e.placed && e.side !== t.side && Math.abs((e.height ?? 0) - targetHeight) <= 1 && Math.hypot(e.pos.x-t.pos.x,e.pos.y-t.pos.y)<=e.baseRadius+t.baseRadius+1)) {setIntercept({title:'后撤尚未脱离',reasons:['后撤必须结束在所有敌方控制范围以外']});return}
-      const overlap = tokens.filter((o) => o.alive && o.placed && o.uid !== t.uid && Math.abs((o.height ?? 0) - targetHeight) < 1).find((o) => circlesOverlap(t.pos, t.baseRadius, o.pos, o.baseRadius))
-      const destinationPlatform = mapPack?.platforms?.find(p => p.height === targetHeight && pointInPolygon(t.pos, p.polygon))
-      const wall = mapPack ? circleHitsBlockingTerrain(t.pos, t.baseRadius, mapPack.terrain.filter(feature => targetHeight === 0 || feature.pieceId !== destinationPlatform?.pieceId)) : false
+    const tokenHeight = (token: MatchToken) => heightMode === 'elevation' ? token.height ?? 0 : 0
+    if (!isMapless && mapPack) {
+      if (!verdict?.ok) { setIntercept({ title: '移动路径不可通行', reasons: [verdict?.reason ?? '请重新选择落点'] }); return }
+      const enemies = tokens.filter(token => token.alive && token.placed && token.side !== t.side)
+      const inEnemyControlRange = (pos: Point, height: number) => enemies.some(enemy => tokensInControlRange({ ...t, pos, height }, enemy, mapPack, heightMode, rulesMode))
+      const inEngagement = inEnemyControlRange(t.pos, targetHeight)
+      if (pendingMove === 'CHARGE' && !inEngagement) { setIntercept({ title: '冲锋非法', reasons: ['冲锋须结束在敌方控制范围内'] }); return }
+      if (pendingMove === 'FALL_BACK' && inEngagement) { setIntercept({ title: '后撤尚未脱离', reasons: ['后撤必须结束在所有敌方控制范围以外'] }); return }
+      const overlap = tokens.find(other => other.alive && other.placed && other.uid !== t.uid && Math.abs(tokenHeight(other) - targetHeight) < 1e-6 && circlesOverlap(t.pos, t.baseRadius, other.pos, other.baseRadius))
+      const wall = heightMode !== 'elevation' && circleHitsBlockingTerrain(t.pos, t.baseRadius, mapPack.terrain)
       if (overlap || wall) {
         setIntercept({ title: overlap ? '与特工重叠' : '与墙体重叠', reasons: [`${t.name} ${overlap ? `与 ${overlap.name} 底座重叠` : '压在阻拦地形上'}`] })
         return
@@ -475,7 +553,7 @@ export function PlayView({ onQueryRule }: { onQueryRule: (hint: string) => void 
     // Validate action and capture undo at its committed origin, not the drag preview.
     const r = doAction(t.uid, pendingMove)
     if (r.ok) {
-      const path = planarReach?.routeTo(destination).path ?? [moveOrigin, destination]
+      const path = verdict?.path ?? [moveOrigin, destination]
       moveToken(t.uid, destination, targetHeight)
       emitBoardFx({ kind: 'MOVE', uid: t.uid, factionId: t.factionId, from: moveOrigin, to: destination, path, durationMs: 700 })
       const crossedDoor = mapPack?.terrain.find(feature => feature.isDoor && path.some((point, index) => index > 0 && Array.from({ length: 13 }, (_, step) => ({ x: path[index - 1]!.x + (point.x - path[index - 1]!.x) * step / 12, y: path[index - 1]!.y + (point.y - path[index - 1]!.y) * step / 12 })).some(sample => pointInPolygon(sample, feature.polygon))))
@@ -483,38 +561,66 @@ export function PlayView({ onQueryRule }: { onQueryRule: (hint: string) => void 
         const middle = crossedDoor.polygon.reduce((sum, point) => ({ x: sum.x + point.x / crossedDoor.polygon.length, y: sum.y + point.y / crossedDoor.polygon.length }), { x: 0, y: 0 })
         emitBoardFx({ kind: 'DOOR', factionId: t.factionId, to: middle, label: '门 · +1″', durationMs: 850 })
       }
-      if (targetHeight !== (active.height ?? 0)) pushLog('turn', `${t.name} ${targetHeight > (active.height ?? 0) ? '攀爬上高台' : '从高台跳落'}：${active.height ?? 0}″ → ${targetHeight}″`)
-      setPreviewPosition(null)
+      if (heightMode === 'elevation' && (waypoints.length || targetHeight !== (active.height ?? 0))) {
+        pushLog('turn', `${t.name} · 立体移动 ${verdict?.cost ?? 0}″（${[active.height ?? 0, ...waypoints.map(step => step.height), targetHeight].map(height => `${height}″`).join(' → ')}）`)
+      }
     }
     if (!r.ok) { setIntercept({ title: '行动不可用', reasons: [r.reason ?? '未知'] }); return }
-    setPendingMove(null); setMoveOrigin(null); setMovePreview(false); setDestinationHeight(0); setMoveRoute(null)
+    cancelMove()
   }
   function cancelMove() {
     setPreviewPosition(null)
-    setPendingMove(null); setMoveOrigin(null); setMovePreview(false); setDestinationHeight(0); setMoveRoute(null)
+    setPendingMove(null); setMoveOrigin(null); setMovePreview(false); setDestinationHeight(0); setMoveRoute(null); setWaypoints([]); setHatchWaypoint(null)
   }
   /** 选移动行动：切换行动时先把上一次预览回退到真实起点，避免累计距离。 */
   function pickMove(a: ActionType) {
     setPendingAttack(null)
     const truePos = movePreview && moveOrigin ? moveOrigin : active?.pos ?? null
     if (pendingMove === a) { // 再点当前行动 → 取消（回退预览）
-      setPreviewPosition(null)
-      setPendingMove(null); setMoveOrigin(null); setMovePreview(false); setMoveRoute(null)
+      cancelMove()
       return
     }
-    setPreviewPosition(null); setMoveRoute(null) // 切换：回退旧预览
+    cancelMove() // 切换：回退旧预览
     const isMapless = useMatchStore.getState().maplessMode
-    setMoveOrigin(truePos); setMovePreview(Boolean(isMapless)); setPendingMove(a); setDestinationHeight(active?.height ?? 0)
+    setMoveOrigin(truePos); setMovePreview(Boolean(isMapless)); setPendingMove(a); setDestinationHeight(heightMode === 'elevation' ? active?.height ?? 0 : 0)
   }
 
   if (!mapPack && !maplessMode) return <div className="empty-state">请先在对局页面选择战场。</div>
+  const movableHatches = !dragging && !hatchWaypoint && hatchMoveAction && active && previewPosition && moveRoute?.ok
+    ? useMatchStore.getState().hatchMoveTargets(active.uid, hatchMoveAction, previewPosition.pos) : []
+  function startBreach(uid: string, featureId: string) {
+    const match = useMatchStore.getState()
+    const targets = match.breachVictims(uid, featureId)
+    if (match.diceSource === 'manual' && targets.length) {
+      setBreachRoll({ uid, featureId, targets, dice: {} })
+    } else if (match.breach(uid, featureId)) {
+      cancelMove()
+      setPendingAttack(null)
+    }
+  }
+  const combatTools = <div className="play-mid-col" style={{ flexShrink: 0 }}>
+    <StratagemPanel />
+    <MissionScoreboard />
+    {active && <WeaponPicker uid={active.uid} />}
+    {active && activated && hatchTargets(active.uid).map(hatch => <button type="button" key={hatch.id} className="hatch-action" onClick={() => {
+      if (operateHatch(active.uid, hatch.id)) { cancelMove(); setPendingAttack(null) }
+    }}>{hatch.hatch === 'open' ? '关闭' : '打开'}舱门 {hatch.pieceId ?? hatch.id}（1 AP）</button>)}
+    {active && activated && breachTargets(active.uid).map(feature => <button type="button" key={feature.id} className="hatch-action" onClick={() => startBreach(active.uid, feature.id)}>
+      打开突破口 {feature.pieceId ?? feature.id}（{actionBarProps.actionCosts.BREACH} AP）
+    </button>)}
+  </div>
   return (
-    <div className="play-view">
-      <StatusStrip prompt={promptStr} isError={!!intercept} onConfirm={confirmCasualties} onQueryRule={onQueryRule} onEndTP={() => scoreAndEndTP()} />
-      {!maplessMode && <p className="map-mode-indicator">{heightMode === 'elevation' ? '高低差已启用 · 按立体地图裁定射击' : '统一高度 · 所有单位按同一高度裁定'}{heightMode === 'elevation' && active && <strong className="selected-height-readout">当前选中：{active.name} · {(active.height ?? 0) > 0 ? '上层' : '地面'} {active.height ?? 0}″</strong>}<span>门可通行；隔门近战待实现，现由玩家裁定</span></p>}
-      <VolkusTerrainPanel mapId={mapPack?.mapId ?? null} />
-      {!maplessMode && <BoardLegend />}
-      {showViz && <FindingStrip active={active!} targets={viz.targets} />}
+    <div className={`play-view ${terminalLayout ? 'frontline-terminal' : ''} ${terminalLayout && pendingMove ? 'terminal-moving' : ''}`}>
+      {terminalLayout && <header className="terminal-masthead map-mode-indicator">
+        <p>{mapPack?.name}</p>
+        <h2><span>{rulesModeLabel(rulesMode)}</span><strong>交替行动</strong></h2>
+        <span>{heightMode === 'elevation' ? '立体棋盘' : '平面棋盘'}</span>
+      </header>}
+      <StatusStrip prompt={promptStr} isError={!!intercept} onConfirm={confirmShot} onQueryRule={onQueryRule} onEndTP={() => scoreAndEndTP()} />
+      {!maplessMode && !terminalLayout && <p className="map-mode-indicator"><strong>{rulesModeLabel(rulesMode)} · {heightMode === 'elevation' ? '立体棋盘' : '平面棋盘'}</strong>{heightMode === 'elevation' && active && <strong className="selected-height-readout">当前选中：{active.name} · {(active.height ?? 0) > 0 ? '上层' : '地面'} {active.height ?? 0}″</strong>}</p>}
+      {!terminalLayout && <VolkusTerrainPanel map={mapPack} rulesMode={rulesMode} />}
+      {!maplessMode && !terminalLayout && <BoardLegend />}
+      {!terminalLayout && showViz && <FindingStrip active={active!} targets={viz.targets} />}
       {lastShot && (() => {
         const attacker = tokens.find(t => t.uid === lastShot.attackerUid)
         const defender = tokens.find(t => t.uid === lastShot.targetUid)
@@ -542,6 +648,7 @@ export function PlayView({ onQueryRule }: { onQueryRule: (hint: string) => void 
 
         return (
           <DamageResolutionPanel
+            key={lastShot.targetUid}
             attackerPortrait={atkPortrait}
             defenderPortrait={defPortrait}
             atkNats={lastShot.atkNats}
@@ -550,15 +657,17 @@ export function PlayView({ onQueryRule }: { onQueryRule: (hint: string) => void 
             defRolls={lastShot.defRolls}
             initialAtkDamage={lastShot.attackerWoundsDealt || 0}
             initialDefDamage={lastShot.woundsDealt}
+            continues={lastShot.continues}
+            overheat={lastShot.overheat ? { ...lastShot.overheat, damage: overheatDamage(lastShot.overheat), onRecord: recordOverheatRoll } : undefined}
             onConfirm={(res) => {
-              useMatchStore.getState().confirmCasualties({
+              confirmShot({
                 targetWoundsDealt: res.defDamage,
                 attackerWoundsDealt: res.atkDamage,
                 targetMarkers: res.defMarkers,
                 attackerMarkers: res.atkMarkers
               })
             }}
-            onCancel={undoPending}
+            onCancel={cancelShotSequence}
           />
         )
       })()}
@@ -572,24 +681,16 @@ export function PlayView({ onQueryRule }: { onQueryRule: (hint: string) => void 
       <div className="play-main">
         {/* Left Column: Team A */}
         <div className="play-left-col">
-          <UnitPanel sideFilter="a" startWoundsOf={(uid) => tokens.find((t) => t.uid === uid)?.maxWounds ?? 1} onPortraitClick={(uid) => setShowDataCardUid(uid)} actionBarProps={!maplessMode && turn.activePlayer === 'a' ? actionBarProps : undefined} />
+          <UnitPanel sideFilter="a" startWoundsOf={(uid) => tokens.find((t) => t.uid === uid)?.maxWounds ?? 1} onPortraitClick={(uid) => setShowDataCardUid(uid)} actionBarProps={!terminalLayout && !maplessMode && turn.activePlayer === 'a' ? actionBarProps : undefined} />
         </div>
 
         {/* Center Column: Board, Actions, Logs */}
         <div className="play-center-col" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
           
-          {/* TOP AREA: Active Op & Stratagems */}
-          <div className="play-mid-col" style={{ flexShrink: 0 }}>
-            <div style={{ display: 'flex', gap: '12px', alignItems: 'flex-start' }}>
-              <div style={{ flex: 1, minWidth: 0 }}>
-                <StratagemPanel />
-                {active && <WeaponPicker uid={active.uid} />}
-              </div>
-            </div>
-          </div>
+          {!terminalLayout && combatTools}
 
           {/* MID AREA: Board (or Hidden for maplessMode) */}
-          <div className="play-board-col" style={{ flex: 1, minHeight: maplessMode ? 0 : '400px', display: 'flex', flexDirection: 'column' }}>
+          <div className="play-board-col" style={terminalLayout ? undefined : { flex: maplessMode ? 1 : '0 0 auto', minHeight: maplessMode ? 0 : '400px' }}>
             {maplessMode ? (
               <ActiveOperativeFocus
                 active={activated ? active : null}
@@ -599,16 +700,16 @@ export function PlayView({ onQueryRule }: { onQueryRule: (hint: string) => void 
               />
             ) : (
               <>
-                {heightMode === 'elevation' && pendingAttack === 'SHOOT' && active && <div className="elevation-target-preview" aria-live="polite">
+                {heightMode === 'elevation' && <div className={`elevation-target-preview ${pendingAttack === 'SHOOT' && active ? '' : 'is-idle'}`} aria-live="polite" aria-hidden={pendingAttack !== 'SHOOT' || !active}>
                   <span className="elevation-preview-title">射击高度预览</span>
-                  <span>{active.name} <b>{(active.height ?? 0) > 0 ? '上层' : '地面'} {active.height ?? 0}″</b></span>
-                  <span className="elevation-preview-arrow">{hoverTarget ? (hoverTarget.height ?? 0) > (active.height ?? 0) ? '↗' : (hoverTarget.height ?? 0) < (active.height ?? 0) ? '↘' : '→' : '→'}</span>
+                  <span>{active?.name} <b>{(active?.height ?? 0) > 0 ? '上层' : '地面'} {active?.height ?? 0}″</b></span>
+                  <span className="elevation-preview-arrow">{hoverTarget ? (hoverTarget.height ?? 0) > (active?.height ?? 0) ? '↗' : (hoverTarget.height ?? 0) < (active?.height ?? 0) ? '↘' : '→' : '→'}</span>
                   <span>{hoverTarget ? <>{hoverTarget.name} <b>{(hoverTarget.height ?? 0) > 0 ? '上层' : '地面'} {hoverTarget.height ?? 0}″</b></> : '悬停目标查看高度，点击射击'}</span>
                 </div>}
                 <div
                   ref={viewportRef}
                   className="board-viewport"
-                  style={{ flex: 1 }}
+                  style={terminalLayout ? undefined : { flex: 1 }}
                   onTouchStart={(e) => {
                     if (e.touches.length >= 2) { setInteracting(true); setDragging(null) /* P4：双指取消 token 拖 */ }
                   }}
@@ -620,8 +721,9 @@ export function PlayView({ onQueryRule }: { onQueryRule: (hint: string) => void 
                     <Board
                       mapPack={mapPack!}
                       showPlatforms={heightMode === 'elevation'}
+                      showSearchlights={rulesMode === 'full'}
                       shotFocus={heightMode === 'elevation' && pendingAttack === 'SHOOT'}
-                      shotTargetUid={hoverTargetUid}
+                      shotTargetUid={terminalLayout ? terminalShotTarget : hoverTargetUid}
                       terrain={mapPack!.terrain}
                       tokens={tokens.map(t => previewPosition?.uid === t.uid ? {...t,pos:previewPosition.pos,height:destinationHeight} : t)}
                       objectives={mapPack!.objectives}
@@ -630,10 +732,16 @@ export function PlayView({ onQueryRule }: { onQueryRule: (hint: string) => void 
                       rangeRing={rangeRing}
                       movementReach={planarReach?.cells}
                       movementPath={moveRoute ? { points: moveRoute.path, valid: moveRoute.ok } : null}
+                      movementStops={hatchWaypoint ? [hatchWaypoint.point] : waypoints}
                       controlRing={controlRing}
                       ownCover={ownCover}
-                      losLines={losLines}
+                        losLines={terminalLayout ? pendingAttack === 'SHOOT' ? losLines.filter(line => line.uid === terminalShotTarget) : [] : losLines}
                       objControl={objControl}
+                      onBoardClick={(heightMode === 'elevation' || hatchMoveAction) && active && pendingMove && !dragging ? point => {
+                        previewMove(clampPos(point, active.baseRadius))
+                        setMovePreview(true)
+                        setIntercept(null)
+                      } : undefined}
                       onPointerMove={onPointerMove}
                       onPointerUp={onPointerUp}
                       onPointerLeave={onPointerUp}
@@ -653,18 +761,33 @@ export function PlayView({ onQueryRule }: { onQueryRule: (hint: string) => void 
                     </div>
                   </div>
                 </div>
-                {(hoverInch || moveRoute) && <div className="inch-readout">{hoverInch ?? `${moveRoute!.ok ? '✓ 可达' : '× 不可达'} · 路径消耗 ${moveRoute!.cost}/${active && pendingMove ? actionMaxDist(active.uid, pendingMove) : 0}″${moveRoute!.reason ? ` · ${moveRoute!.reason}` : ''}`}</div>}
+                {terminalLayout && heightMode === 'elevation' && <div className="terminal-floor-key" aria-label="楼层图例"><span>地面</span><span>高台</span></div>}
                 {heightMode === 'elevation' && pendingMove && active && <div className="elevation-move-picker" aria-label="移动目标高度">
-                  <span>目标高度 · 当前 {active.height ?? 0}″</span>
-                  {[0, ...new Set(mapPack?.platforms?.map(p => p.height) ?? [])].map(height => <button key={height} type="button" disabled={pendingMove === 'DASH' && height > (active.height ?? 0)} className={destinationHeight === height ? 'selected' : ''} onClick={() => { setDestinationHeight(height); if (height !== (active.height ?? 0)) setMovePreview(true) }}>{height === 0 ? '地面 0″' : `高台 ${height}″`}</button>)}
-                  <small>攀爬计入移动距离；冲刺不能攀爬。当前地图标注了要塞首层和大型废墟上层；要塞 B 的最高层与火力台仍按实物现场裁定。</small>
+                  <span>目标高度 · 当前 {waypoints.at(-1)?.height ?? active.height ?? 0}″</span>
+                  {[0, ...new Set(mapPack?.platforms?.map(p => p.height) ?? [])].map(height => <button key={height} type="button" aria-pressed={destinationHeight === height} className={destinationHeight === height ? 'selected' : ''} onClick={() => {
+                    setDestinationHeight(height)
+                    if (previewPosition) previewMove(previewPosition.pos, height)
+                  }}>{height === 0 ? '地面 0″' : `高台 ${height}″`}</button>)}
+                  <button type="button" onClick={addWaypoint} disabled={!previewPosition || !moveRoute?.ok || waypoints.length >= 12 || Boolean(waypoints.at(-1) && waypoints.at(-1)!.height === destinationHeight && Math.hypot(waypoints.at(-1)!.x - previewPosition.pos.x, waypoints.at(-1)!.y - previewPosition.pos.y) < .02)}>固定路径点</button>
+                  {waypoints.length > 0 && <button type="button" onClick={removeWaypoint}>删除上一点（{waypoints.length}）</button>}
+                  <small>选高度后点击地图，或拖动特工。绕行或继续攀爬时先固定路径点。</small>
                 </div>}
-                <p className="muted" style={{ margin: '4px 0 0 0' }}>激活 → 选命令 → 选移动行动 → 拖特工到绿色可达区域；路径会自动绕墙并计费 · 射击/近战点敌方目标 · 双击旋转</p>
+                {hatchWaypoint ? <div className="elevation-move-picker">
+                  <span>已设定途中操作舱门。点击最终落点，再确认移动。</span>
+                  <button type="button" onClick={() => { setHatchWaypoint(null); setPreviewPosition(null); setMoveRoute(null); setMovePreview(false) }}>取消途中操作</button>
+                </div> : hatchMoveAction && rulesMode === 'full' && heightMode !== 'elevation' && <div className="elevation-move-picker">
+                  {movableHatches.length === 0 && <span>途中操作舱门时，先点击舱门附近的落点。</span>}
+                  {movableHatches.map(hatch => <button key={hatch.id} type="button" onClick={() => {
+                    setHatchWaypoint({ point: previewPosition!.pos, featureId: hatch.id })
+                    setIntercept(null)
+                  }}>途中{hatch.hatch === 'closed' ? '打开' : '关闭'}舱门 {hatch.pieceId ?? hatch.id}（1 AP）</button>)}
+                </div>}
+                {heightMode !== 'elevation' && !terminalLayout && <p className="muted" style={{ margin: '4px 0 0 0' }}>移动时拖特工到绿色可达区域，路径会自动绕墙。射击或近战时点敌方目标。双击棋子可旋转。</p>}
               </>
             )}
           </div>
           {/* BOT AREA: Logs (Mini View) */}
-          <div 
+          {!terminalLayout && <div
             style={{ flexShrink: 0, background: 'rgba(0,0,0,0.5)', padding: '8px 12px', borderRadius: '4px', cursor: 'pointer', border: '1px solid rgba(255,255,255,0.1)' }}
             onClick={() => setShowFullLog(true)}
             title="点击查看完整历史"
@@ -681,14 +804,57 @@ export function PlayView({ onQueryRule }: { onQueryRule: (hint: string) => void 
             ) : (
               <div style={{ fontSize: '0.9rem', marginTop: '4px', color: '#666' }}>暂无记录</div>
             )}
-          </div>
+          </div>}
         </div>
 
         {/* Right Column: Team B */}
         <div className="play-right-col">
-          <UnitPanel sideFilter="b" startWoundsOf={(uid) => tokens.find((t) => t.uid === uid)?.maxWounds ?? 1} onPortraitClick={(uid) => setShowDataCardUid(uid)} actionBarProps={!maplessMode && turn.activePlayer === 'b' ? actionBarProps : undefined} />
+          <UnitPanel sideFilter="b" startWoundsOf={(uid) => tokens.find((t) => t.uid === uid)?.maxWounds ?? 1} onPortraitClick={(uid) => setShowDataCardUid(uid)} actionBarProps={!terminalLayout && !maplessMode && turn.activePlayer === 'b' ? actionBarProps : undefined} />
         </div>
       </div>
+      {terminalLayout && <footer className="terminal-command">
+        <div className="terminal-orders">
+          {activated ? <ActionBar {...actionBarProps} /> : <div className="terminal-idle"><button type="button" disabled>移动</button><button type="button" disabled>射击</button><button type="button" disabled>近战</button><span>选择特工后激活</span></div>}
+        </div>
+        <details className="terminal-tools">
+          <summary>战术工具</summary>
+          <div className="terminal-tools-content">
+            {combatTools}
+            {showViz && <FindingStrip active={active!} targets={viz.targets} />}
+            <BoardLegend />
+            <VolkusTerrainPanel map={mapPack} rulesMode={rulesMode} />
+            <button type="button" onClick={() => setShowFullLog(true)}>查看历史记录</button>
+          </div>
+        </details>
+      </footer>}
+
+      {breachRoll && <div className="overlay-backdrop" onClick={() => setBreachRoll(null)}>
+        <section className="target-selection-modal breach-roll-modal" role="dialog" aria-modal="true" aria-label="突破口冲击骰" onClick={event => event.stopPropagation()}>
+          <h3>突破口冲击骰</h3>
+          <p>为另一侧的每名特工各投一枚 D6，填入骰面。</p>
+          {breachRoll.targets.map(target => <label key={target.uid}>{target.name}
+            <select value={breachRoll.dice[target.uid] ?? ''} onChange={event => {
+              const die = Number(event.target.value)
+              setBreachRoll({ ...breachRoll, dice: { ...breachRoll.dice, [target.uid]: die } })
+            }}>
+              <option value="">选择骰面</option>
+              {[1, 2, 3, 4, 5, 6].map(die => <option key={die}>{die}</option>)}
+            </select>
+          </label>)}
+          <div className="row">
+            <button type="button" onClick={() => setBreachRoll(null)}>取消</button>
+            <button type="button" className="primary" disabled={breachRoll.targets.some(target => !breachRoll.dice[target.uid])} onClick={() => {
+              const match = useMatchStore.getState()
+              const current = match.breachVictims(breachRoll.uid, breachRoll.featureId)
+              if (current.length === breachRoll.targets.length && current.every((t, index) => t.uid === breachRoll.targets[index]?.uid) &&
+                match.breach(breachRoll.uid, breachRoll.featureId, current.map(t => breachRoll.dice[t.uid]!))) {
+                cancelMove(); setPendingAttack(null)
+              } else setIntercept({ title: '无法打开突破口', reasons: ['位置或可用 AP 已变化，请重新选择突破口。'] })
+              setBreachRoll(null)
+            }}>确认并打开</button>
+          </div>
+        </section>
+      </div>}
 
       {showFullLog && (
         <div className="overlay-backdrop" style={{ zIndex: 9000, position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.7)', display: 'flex', alignItems: 'center', justifyContent: 'center' }} onClick={() => setShowFullLog(false)}>
@@ -712,6 +878,42 @@ export function PlayView({ onQueryRule }: { onQueryRule: (hint: string) => void 
           <button onClick={() => setPendingAsk(null)}>取消</button>
         </div>
       )}
+      {spreadChoice && (
+        <div className="overlay-backdrop spread-picker-backdrop">
+          <div className="spread-picker" role="dialog" aria-modal="true" aria-label="多目标射击">
+            <h3>{spreadChoice.kind === 'Blast' ? '爆炸' : '洪流'} {spreadChoice.distance}″ · {spreadChoice.target.name}</h3>
+            <p>{maplessMode ? '在实体棋盘上确认次要目标的距离与视线。' : spreadChoice.kind === 'Blast' ? '点击设定次要目标顺序；未手动排序的目标仍会依次结算。' : '点击选入或移除次要目标。点击主目标可把它移到当前顺序的末尾。'}</p>
+            <div className="spread-picker-targets">
+              {spreadChoice.kind === 'Torrent' && !maplessMode && <button type="button" aria-pressed="true" onClick={() => setSpreadChoice(current => current ? { ...current, ordered: [...current.ordered.filter(uid => uid !== current.target.uid), current.target.uid] } : null)}>
+                {spreadChoice.ordered.indexOf(spreadChoice.target.uid) + 1}. {spreadChoice.target.name}（主目标）
+              </button>}
+              {spreadChoice.uids.map(uid => {
+                const position = spreadChoice.ordered.indexOf(uid)
+                const token = tokens.find(t => t.uid === uid)
+                return <button key={uid} type="button" aria-pressed={position >= 0} onClick={() => setSpreadChoice(current => current ? { ...current, ordered: position >= 0 ? current.ordered.filter(id => id !== uid) : [...current.ordered, uid] } : null)}>
+                  {position >= 0 && `${position + 1}. `}{token?.name}{token?.side === spreadChoice.attacker.side && '（友方）'}
+                </button>
+              })}
+            </div>
+            <div className="spread-picker-actions">
+              <button type="button" className="primary" onClick={() => {
+                const blast = spreadChoice.kind === 'Blast'
+                const rest = blast && !maplessMode ? spreadChoice.uids.filter(uid => !spreadChoice.ordered.includes(uid)) : []
+                const targets = blast ? [spreadChoice.target.uid, ...spreadChoice.ordered, ...rest] : spreadChoice.ordered
+                const firstTarget = tokens.find(t => t.uid === targets[0])
+                if (!firstTarget) return
+                const blastTerrain = blast ? useMatchStore.getState().shootingTerrain(spreadChoice.attacker.uid, spreadChoice.target.uid) : undefined
+                setSpreadChoice(null)
+                runKind(spreadChoice.attacker, firstTarget, 'SHOOT', { targets, index: 0, blastTerrain })
+              }}>开始射击（只扣一次 AP）</button>
+              <button type="button" onClick={() => {
+                useMatchStore.getState().clearOverride(`${spreadChoice.attacker.uid}>${spreadChoice.target.uid}>TERRAIN_CHOICE`)
+                setSpreadChoice(null)
+              }}>取消</button>
+            </div>
+          </div>
+        </div>
+      )}
       {pendingTerrainChoice && (
         <div className="overlay-backdrop" style={{ zIndex: 9998, position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.74)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
           <div role="dialog" aria-modal="true" aria-label="选择地形效果" style={{ maxWidth: 440, padding: 24, borderRadius: 12, background: '#1d2423', border: '1px solid #a89969' }}>
@@ -719,12 +921,15 @@ export function PlayView({ onQueryRule }: { onQueryRule: (hint: string) => void 
             <p>{pendingTerrainChoice.target.name} 从同一块重型地形获得掩护和遮蔽。规则要求此射击序列只选其中一项。</p>
             <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
               {(['COVER', 'OBSCURED'] as const).map(choice => <button className="primary" key={choice} onClick={() => {
-                const { attacker, target } = pendingTerrainChoice
+                const { attacker, target, sequence } = pendingTerrainChoice
                 useMatchStore.getState().setOverride(`${attacker.uid}>${target.uid}>TERRAIN_CHOICE`, choice)
                 setPendingTerrainChoice(null)
-                runKind(attacker, target, 'SHOOT')
+                runKind(attacker, target, 'SHOOT', sequence)
               }}>{choice === 'COVER' ? '选择掩护' : '选择遮蔽'}</button>)}
-              <button onClick={() => setPendingTerrainChoice(null)}>取消</button>
+              <button onClick={() => {
+                if (pendingTerrainChoice.sequence?.index) undoAction()
+                setPendingTerrainChoice(null)
+              }}>取消</button>
             </div>
           </div>
         </div>
@@ -732,6 +937,7 @@ export function PlayView({ onQueryRule }: { onQueryRule: (hint: string) => void 
       {combatCollect && (
         <div className="overlay-backdrop" style={{ zIndex: 9999, position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.8)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
           <div style={{ position: 'relative', background: '#111', padding: '0', borderRadius: '12px', border: '1px solid #333', boxShadow: '0 10px 40px rgba(0,0,0,0.8)', width: '95vw', maxWidth: '1000px', height: '95vh', maxHeight: '900px', display: 'flex', flexDirection: 'column' }}>
+            {combatCollect.sequence && combatCollect.sequence.targets.length > 1 && <div className="spread-progress">射击目标 {combatCollect.sequence.index + 1} / {combatCollect.sequence.targets.length} · {combatCollect.target.name}</div>}
             {heightMode === 'elevation' && !maplessMode && combatCollect.kind === 'SHOOT' && <div className="combat-elevation-banner">
               <span>{combatCollect.attacker.name} · {(combatCollect.attacker.height ?? 0) > 0 ? '上层' : '地面'} {combatCollect.attacker.height ?? 0}″</span>
               <strong>{(combatCollect.target.height ?? 0) > (combatCollect.attacker.height ?? 0) ? '↗' : (combatCollect.target.height ?? 0) < (combatCollect.attacker.height ?? 0) ? '↘' : '→'} 高差 {Math.abs((combatCollect.target.height ?? 0) - (combatCollect.attacker.height ?? 0))}″</strong>
@@ -775,22 +981,38 @@ export function PlayView({ onQueryRule }: { onQueryRule: (hint: string) => void 
               defenderModifiers={(combatCollect as any).defModifiers}
               defenderRetainedDice={(combatCollect as any).defRetainedDice}
               rollMode={diceSource === 'electronic' ? 'AUTO' : 'MANUAL'}
+              commandRerolls={{
+                attacker: {
+                  cp: turn.cp[combatCollect.attacker.side],
+                  onUse: (dieIndex, from, to) => spendCommandReroll({ attackerUid: combatCollect.attacker.uid, targetUid: combatCollect.target.uid, pool: 'attacker', dieIndex, from, to }),
+                },
+                defender: {
+                  cp: turn.cp[combatCollect.target.side],
+                  onUse: (dieIndex, from, to) => spendCommandReroll({ attackerUid: combatCollect.attacker.uid, targetUid: combatCollect.target.uid, pool: 'defender', dieIndex, from, to }),
+                },
+              }}
               onComplete={(result) => {
-                const { attacker, target, kind } = combatCollect
+                const { attacker, target, kind, sequence } = combatCollect
                 setCombatCollect(null)
                 const r = resolveAttack({
                   attackerUid: attacker.uid,
                   targetUid: target.uid,
-                  kind,
+                  kind: combatCollect.throughDoor ? 'DOOR_FIGHT' : kind,
                   atkNats: result.atkNats,
                   defNats: result.defNats,
                   atkRolls: result.atkRolls,
                   defRolls: result.defRolls,
-                  manualAllocation: result.manualAllocation
+                  manualAllocation: result.manualAllocation,
+                  sequence: sequence && { continuation: sequence.index > 0, last: sequence.index === sequence.targets.length - 1, blastTerrain: sequence.blastTerrain },
                 })
                 useMatchStore.getState().clearOverride(`${attacker.uid}>${target.uid}>TERRAIN_CHOICE`)
-                if (!r.ok) setIntercept({ title: '结算失败', reasons: r.missing ?? [] })
-                else if (!maplessMode) {
+                if (!r.ok) {
+                  undoAction()
+                  setIntercept({ title: '结算失败', reasons: r.missing ?? [] })
+                }
+                else {
+                  setResolvedSequence(sequence)
+                  if (maplessMode) return
                   const shot = useMatchStore.getState().lastShot
                   const attackRolls = result.atkRolls ?? []
                   const miss = kind === 'SHOOT' && attackRolls.length > 0 && attackRolls.every(roll => roll.grade === 'FAIL')
@@ -867,6 +1089,21 @@ export function PlayView({ onQueryRule }: { onQueryRule: (hint: string) => void 
       >
         🎲
       </button>
+
+      {manualSecondary && (
+        <TargetSelectionModal
+          attackerUid={manualSecondary.attacker.uid}
+          kind="SHOOT"
+          initialTargetUid={manualSecondary.target.uid}
+          fixedTarget
+          onClose={() => { setManualSecondary(null); undoAction() }}
+          onConfirm={() => {
+            const { attacker, target, sequence } = manualSecondary
+            setManualSecondary(null)
+            runKind(attacker, target, 'SHOOT', sequence)
+          }}
+        />
+      )}
 
       {maplessMode && pendingAttack && active && (
         <TargetSelectionModal

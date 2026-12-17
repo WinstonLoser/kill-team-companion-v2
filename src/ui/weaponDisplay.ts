@@ -39,8 +39,9 @@ export function ruleZh(rule: string): string {
 export function playerRulingRules(rules: string[]): string[] {
   return rules.filter(rule => {
     if (/^(Piercing(?: Crits)?|Lethal)\s+\d+/i.test(rule)) return false
-    if (/^(Severe|Rending|Saturate|Silent|Poison|Toxic)$/i.test(rule)) return false
+    if (/^(Severe|Rending|Saturate|Silent|Poison|Toxic|Hot)$/i.test(rule)) return false
     if (/^Heavy(?:\s|$)/i.test(rule)) return false
+    if (/^(Blast|Torrent)\s+\d/i.test(rule)) return false
     if (/^Devastating\s+\d+/i.test(rule)) return false
     return true
   }).map(ruleZh)

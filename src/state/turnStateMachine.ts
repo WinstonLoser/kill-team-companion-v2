@@ -4,7 +4,7 @@
 import type { Effect } from '../rules/types'
 
 export type Order = 'ENGAGED' | 'CONCEALED'
-export type ActionType = 'MOVE' | 'DASH' | 'FALL_BACK' | 'CHARGE' | 'SHOOT' | 'FIGHT'
+export type ActionType = 'MOVE' | 'DASH' | 'FALL_BACK' | 'CHARGE' | 'SHOOT' | 'FIGHT' | 'OPERATE_HATCH' | 'BREACH' | 'MISSION'
 
 export const ACTION_AP: Record<ActionType, number> = {
   MOVE: 1,
@@ -13,6 +13,9 @@ export const ACTION_AP: Record<ActionType, number> = {
   CHARGE: 1,
   SHOOT: 1,
   FIGHT: 1,
+  OPERATE_HATCH: 1,
+  BREACH: 2,
+  MISSION: 1,
 }
 
 export interface OperativeActivation {
@@ -25,6 +28,7 @@ export interface OperativeActivation {
   moveDone: boolean
   /** 已射击的重型武器对本次激活后续移动的限制。 */
   heavyMoveRule?: 'DASH' | 'MOVE' | 'NONE'
+  discountedBreach?: boolean
 }
 
 export type Phase = 'DEPLOYMENT' | 'STRATEGY' | 'ENGAGEMENT' | 'TURNING_POINT_END' | 'BATTLE_END'
@@ -210,6 +214,7 @@ export function turnReducer(state: TurnState, event: TurnEvent): TurnState {
             chargeDone: false,
             moveDone: false,
             heavyMoveRule: undefined,
+            discountedBreach: undefined,
           },
         },
       }
@@ -232,6 +237,7 @@ export function turnReducer(state: TurnState, event: TurnEvent): TurnState {
         fallBackDone: op.fallBackDone || event.action === 'FALL_BACK',
         chargeDone: op.chargeDone || event.action === 'CHARGE',
         moveDone: op.moveDone || event.action === 'MOVE',
+        discountedBreach: op.discountedBreach || (event.action === 'BREACH' && event.apCost === 1),
         heavyMoveRule: event.action === 'SHOOT' && event.heavyMoveRule
           ? op.heavyMoveRule && op.heavyMoveRule !== event.heavyMoveRule ? 'NONE' : event.heavyMoveRule
           : op.heavyMoveRule,
@@ -267,7 +273,7 @@ export function turnReducer(state: TurnState, event: TurnEvent): TurnState {
       const next = state.turningPoint + 1
       // 翻回就绪 + CP 发放（先手+1/非先手+2，简化：双方 +2）
       const ops = Object.fromEntries(
-        Object.entries(state.operatives).map(([id, o]) => [id, { ...o, ready: true, apUsed: 0, actionsThisActivation: [], fallBackDone: false, chargeDone: false, moveDone: false }]),
+        Object.entries(state.operatives).map(([id, o]) => [id, { ...o, ready: true, apUsed: 0, actionsThisActivation: [], fallBackDone: false, chargeDone: false, moveDone: false, discountedBreach: undefined }]),
       )
       // P10：每转折点计谋次数重置（perBattle 保留）
       const ployUses = Object.fromEntries(

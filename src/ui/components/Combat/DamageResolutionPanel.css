@@ -5,6 +5,9 @@
 .damage-side .unit-portrait-container { min-width: 0; width: 100%; }
 .damage-side.has-damage { box-shadow: inset 0 0 28px #bd44341f,0 0 13px #b75b3830; }
 .damage-number { display: inline-block; font-variant-numeric: tabular-nums; }
+.overheat-check { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem 1rem; padding: .65rem .75rem; border: 1px solid #986240; border-radius: 8px; color: #ffd6aa; background: #34271e; }
+.overheat-die-options { display: flex; flex-wrap: wrap; gap: .3rem; }
+.overheat-die-options button { min-width: 36px; min-height: 36px; }
 .damage-side.has-damage .damage-number { animation: damage-count .36s cubic-bezier(.2,1.4,.5,1) both; text-shadow: 0 0 13px #e75e4e9a; }
 .damage-preview-track { position: relative; width: 100%; height: 8px; overflow: hidden; border: 1px solid #555; border-radius: 8px; background: #0f1513; }
 .damage-preview-before,.damage-preview-after { position: absolute; left: 0; top: 0; height: 100%; transition: width .42s cubic-bezier(.2,.8,.3,1); }

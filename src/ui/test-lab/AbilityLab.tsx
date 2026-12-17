@@ -225,7 +225,7 @@ export function AbilityLab() {
               order={order}
               apl={atkOp?.stats.apl || 2}
               apUsed={apUsed}
-              canDo={{ MOVE: true, DASH: true, FALL_BACK: true, CHARGE: true, SHOOT: true, FIGHT: true }}
+              canDo={{ MOVE: true, DASH: true, FALL_BACK: true, CHARGE: true, SHOOT: true, FIGHT: true, OPERATE_HATCH: false, BREACH: false, MISSION: false }}
               pendingMove={pendingMove}
               pendingAttack={pendingAttack}
               hasLastShot={false}

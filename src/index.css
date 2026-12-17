@@ -387,6 +387,7 @@ button.primary:disabled, button:disabled { opacity: 0.4; cursor: not-allowed; fi
 .selected-height-readout { padding: 2px 7px; border: 1px solid #e7bf72; border-radius: 5px; background: #433923; color: #ffebbb; white-space: nowrap; }
 .elevation-target-preview b { color: #ffde9f; }
 .elevation-preview-title { padding: 2px 6px; border-radius: 4px; background: #b47d38; color: #1b241b; font-weight: 900; }
+.elevation-target-preview.is-idle { visibility: hidden; }
 .elevation-preview-arrow { color: #ffd38a; font-size: 1.15rem; font-weight: 900; }
 .combat-elevation-banner { flex: none; display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 6px 18px; padding: 10px 12px; border-bottom: 1px solid #96794d; border-radius: 12px 12px 0 0; background: #26372e; color: #f3e4c1; font-size: .82rem; }
 .combat-elevation-banner strong { color: #ffd38a; font-size: .95rem; }

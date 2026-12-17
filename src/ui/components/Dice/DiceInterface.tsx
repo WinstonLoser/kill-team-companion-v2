@@ -4,6 +4,11 @@ import { DicePanel } from './DicePanel'
 import { useSettingsStore } from '../../../state/settingsStore'
 import './DiceInterface.css'
 
+export interface CommandRerollOption {
+  cp: number
+  onUse: (index: number, from: DiceRoll['nat'], to: DiceRoll['nat']) => boolean
+}
+
 export interface DiceInterfaceProps {
   count: number
   theme?: {
@@ -15,6 +20,7 @@ export interface DiceInterfaceProps {
   mode?: 'AUTO' | 'MANUAL'
   modifiers?: string[]
   retainedDice?: DiceRoll[]
+  commandReroll?: CommandRerollOption
   onConfirm: (rolls: DiceRoll[]) => void
 }
 
@@ -29,7 +35,7 @@ function getGrade(val: number, ctx?: RollContext): 'FAIL' | 'NORMAL' | 'CRITICAL
   return grade
 }
 
-export function DiceInterface({ count: initialCount, theme, statuses, rollContext, mode, modifiers, retainedDice = [], onConfirm }: DiceInterfaceProps) {
+export function DiceInterface({ count: initialCount, theme, statuses, rollContext, mode, modifiers, retainedDice = [], commandReroll, onConfirm }: DiceInterfaceProps) {
   const settingsRollMode = useSettingsStore(s => s.rollMode)
   const rollMode = mode ?? settingsRollMode
   
@@ -39,6 +45,7 @@ export function DiceInterface({ count: initialCount, theme, statuses, rollContex
   const [finalRolls, setFinalRolls] = useState<DiceRoll[]>([])
   
   const [editingIndex, setEditingIndex] = useState<number | null>(null)
+  const [commandRerolled, setCommandRerolled] = useState<number[]>([])
   // For manual input (rolling missing or rerolling)
   const [manualInputQueue, setManualInputQueue] = useState<number[]>([]) // indices waiting for input
   const [animatingIndices, setAnimatingIndices] = useState<number[] | undefined>(undefined)
@@ -62,6 +69,7 @@ export function DiceInterface({ count: initialCount, theme, statuses, rollContex
     setSlots(initSlots)
     setFinalRolls([])
     setEditingIndex(null)
+    setCommandRerolled([])
     setManualInputQueue([])
     setAnimatingIndices(undefined)
   }, [initialCount, rollMode, retainedDiceStr])
@@ -144,8 +152,10 @@ export function DiceInterface({ count: initialCount, theme, statuses, rollContex
           setPhase('MODIFY')
         }
       }
-    } else if (phase === 'MODIFY_MANUAL') {
-      if (editingIndex !== null) {
+    } else if (phase === 'MODIFY_MANUAL' && editingIndex !== null) {
+      if (commandReroll) {
+        applyCommandReroll({ nat: val, grade: getGrade(val, localContext) })
+      } else {
         setFinalRolls(prev => {
           const next = [...prev]
           next[editingIndex] = { ...next[editingIndex], nat: val, grade: getGrade(val, localContext) }
@@ -164,9 +174,28 @@ export function DiceInterface({ count: initialCount, theme, statuses, rollContex
     }
   }
 
+  const editedDie = editingIndex === null ? undefined : finalRolls[editingIndex]
+  const alreadyRerolled = editingIndex !== null && commandRerolled.includes(editingIndex)
+  const canCommandReroll = Boolean(commandReroll && commandReroll.cp > 0 && editedDie && !editedDie.isRetained && !alreadyRerolled)
+
+  function applyCommandReroll(result: DiceRoll) {
+    if (editingIndex === null || !editedDie || !canCommandReroll || !commandReroll?.onUse(editingIndex, editedDie.nat, result.nat)) return
+    setFinalRolls(previous => previous.map((die, index) => index === editingIndex ? result : die))
+    setCommandRerolled(previous => [...previous, editingIndex])
+    setAnimatingIndices(rollMode === 'AUTO' ? [editingIndex] : [])
+    setEditingIndex(null)
+    setPhase('MODIFY')
+  }
+
   const handleEditVal = (val: number | 'REROLL') => {
     if (editingIndex === null) return
     if (val === 'REROLL') {
+      if (commandReroll) {
+        if (!canCommandReroll) return
+        if (rollMode === 'MANUAL') setPhase('MODIFY_MANUAL')
+        else applyCommandReroll(new ElectronicDiceSource(Math.random() * 100000).roll(1, localContext)[0]!)
+        return
+      }
       if (rollMode === 'AUTO') {
         const source = new ElectronicDiceSource(Math.random() * 10000)
         const [r] = source.roll(1, localContext)
@@ -180,7 +209,7 @@ export function DiceInterface({ count: initialCount, theme, statuses, rollContex
       } else {
         setPhase('MODIFY_MANUAL')
       }
-    } else {
+    } else if (!alreadyRerolled) {
       setFinalRolls(prev => {
         const next = [...prev]
         next[editingIndex] = { ...next[editingIndex], nat: val as 1|2|3|4|5|6, grade: getGrade(val as number, localContext) }
@@ -261,9 +290,10 @@ export function DiceInterface({ count: initialCount, theme, statuses, rollContex
             <h3>
               {phase === 'ROLLING_MANUAL' 
                 ? `Manual Input: ${slots.length - manualInputQueue.length} / ${slots.length}`
-                : `Enter new value for die`}
+                : commandReroll ? '掷这枚骰子并录入新点数（1 CP）' : 'Enter new value for die'}
             </h3>
           </div>
+          {phase === 'MODIFY_MANUAL' && commandReroll && <button type="button" onClick={() => setPhase('MODIFY')}>取消指挥重掷</button>}
           
           <div className="manual-keypad">
             {[1, 2, 3, 4, 5, 6].map(n => (
@@ -281,13 +311,13 @@ export function DiceInterface({ count: initialCount, theme, statuses, rollContex
 
       {phase === 'MODIFY' && (
         <div className="modify-container" style={{ width: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-          <p style={{ color: '#aaa', fontSize: '0.9rem', marginBottom: '16px' }}>可以点击骰子修改结算结果 (应对重投技能或修正)</p>
+          <p style={{ color: '#aaa', fontSize: '0.9rem', marginBottom: '16px' }}>{commandReroll ? `点一枚骰子使用指挥重掷（1 CP）。本方剩余 ${commandReroll.cp} CP。` : '可以点击骰子修改结算结果 (应对重投技能或修正)'}</p>
           <div className="dice-display">
             <DicePanel 
               dice={finalRolls} 
               theme={theme} 
               animate={true} 
-              statuses={statuses} 
+              statuses={{ ...statuses, ...Object.fromEntries(commandRerolled.map(index => [index, '已重掷'])) }}
               onDieClick={handleDieClick}
               onConfirm={() => onConfirm(finalRolls)}
               animatingIndices={animatingIndices}
@@ -297,15 +327,26 @@ export function DiceInterface({ count: initialCount, theme, statuses, rollContex
           {editingIndex !== null && (
             <div className="edit-popup-overlay" onClick={() => setEditingIndex(null)}>
               <div className="edit-popup" onClick={e => e.stopPropagation()}>
-                <h4>修改第 {editingIndex + 1} 颗骰子</h4>
+                <h4>第 {editingIndex + 1} 颗骰子</h4>
+                {commandReroll && <small>{alreadyRerolled ? '这枚骰子已重掷，使用新点数。' : editedDie?.isRetained ? '预留的骰子不能重掷。' : commandReroll.cp < 1 ? 'CP 不足。' : '重掷后使用新点数。'}</small>}
                 <div className="edit-popup-options">
-                  {[1, 2, 3, 4, 5, 6].map(n => (
-                    <button key={n} className="edit-opt-btn" onClick={() => handleEditVal(n as 1|2|3|4|5|6)}>{n}</button>
-                  ))}
-                  <button className="edit-opt-btn" onClick={() => handleEditVal('REROLL')} style={{ background: '#7c3aed', borderColor: '#7c3aed' }}>
-                    重投 (Re-roll)
+                  <button className="edit-opt-btn" disabled={Boolean(commandReroll) && !canCommandReroll} onClick={() => handleEditVal('REROLL')} style={{ background: '#7c3aed', borderColor: '#7c3aed' }}>
+                    {commandReroll ? '指挥重掷（1 CP）' : '重投 (Re-roll)'}
                   </button>
+                  {commandReroll && <button type="button" className="edit-opt-btn" onClick={() => setEditingIndex(null)}>取消</button>}
                 </div>
+                {!alreadyRerolled && (commandReroll ? (
+                  <details className="dice-ruling-edit">
+                    <summary>修正录入或按规则裁定</summary>
+                    <div className="edit-popup-options">
+                      {[1, 2, 3, 4, 5, 6].map(n => <button key={n} className="edit-opt-btn" aria-label={`裁定修正为 ${n}`} onClick={() => handleEditVal(n)}>{n}</button>)}
+                    </div>
+                  </details>
+                ) : (
+                  <div className="edit-popup-options">
+                    {[1, 2, 3, 4, 5, 6].map(n => <button key={n} className="edit-opt-btn" onClick={() => handleEditVal(n)}>{n}</button>)}
+                  </div>
+                ))}
               </div>
             </div>
           )}
