@@ -121,8 +121,17 @@ export function DicePanel({ dice, theme, animate = false, statuses = {}, onSound
               key={`${d.seed || 'dice'}-${i}`} 
               className={`dice-entrance ${shouldAnimate && activeIndices.includes(i) ? 'animated' : ''} ${rollingStates[i] ? 'is-rolling' : 'is-landed'}`}
               data-grade={d.grade}
+              role={onDieClick ? 'button' : undefined}
+              tabIndex={onDieClick && !rollingStates[i] ? 0 : undefined}
+              aria-label={onDieClick ? (locale === 'zh' ? `第 ${i + 1} 枚骰，${d.nat} 点` : `Die ${i + 1}, rolled ${d.nat}`) : undefined}
               style={(shouldAnimate && activeIndices.includes(i)) ? { animationDelay: `${delayIndex * 50}ms`, cursor: onDieClick ? 'pointer' : 'default' } : { cursor: onDieClick ? 'pointer' : 'default' }}
-              onClick={() => onDieClick?.(i)}
+              onClick={() => { if (!rollingStates[i]) onDieClick?.(i) }}
+              onKeyDown={onDieClick ? event => {
+                if (!rollingStates[i] && (event.key === 'Enter' || event.key === ' ')) {
+                  event.preventDefault()
+                  onDieClick(i)
+                }
+              } : undefined}
             >
               <DiceIcon
                 dice={d}

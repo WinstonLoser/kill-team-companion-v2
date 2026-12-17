@@ -1,63 +1,128 @@
 import type { MapPack } from '../data/maps'
 import type { Point } from './geometry'
-import { circleInsidePolygon, circleHitsBlockingTerrain, distanceToPolygon, pointInPolygon } from './geometry'
+import { circleInsidePolygon, circleHitsBlockingTerrain, distanceToPolygon, insideIntervals, pointInPolygon } from './geometry'
+import type { MoveAction, PlanarRoute } from './planarMove'
 
-export interface ElevationMove {
-  ok: boolean
-  cost: number
-  reason?: string
+export interface ElevationStep extends Point {
+  height: number
 }
 
-/** 单段直线移动：每个水平和垂直增量分别向上取整。攀爬至少计 2"；每次行动首 2" 跳落免费。 */
-export function evaluateElevationMove(input: {
+interface ElevationMoveInput {
   map: MapPack
-  from: Point
-  to: Point
-  fromHeight: number
-  toHeight: number
   radius: number
   allowance: number
-  action: 'MOVE' | 'DASH' | 'FALL_BACK' | 'CHARGE'
-}): ElevationMove {
-  const { map, from, to, fromHeight, toHeight, radius, allowance, action } = input
-  const horizontal = Math.hypot(to.x - from.x, to.y - from.y)
-  const climbing = toHeight > fromHeight
-  const dropping = toHeight < fromHeight
-  const destinationPlatform = map.platforms?.find(p => p.height === toHeight && circleInsidePolygon(to, radius, p.polygon))
-  const originPlatform = map.platforms?.find(p => p.height === fromHeight && circleInsidePolygon(from, radius, p.polygon))
+  action: MoveAction
+}
 
-  if (to.x < radius || to.y < radius || to.x > map.bounds.w - radius || to.y > map.bounds.h - radius) return { ok: false, cost: 0, reason: '底座必须完全位于战场内' }
-  if (toHeight > 0 && !destinationPlatform) return { ok: false, cost: 0, reason: '落点须完整位于可站立的高台表面' }
-  if (fromHeight > 0 && !originPlatform) return { ok: false, cost: 0, reason: '当前位置没有对应的高台表面' }
-  if (climbing && action === 'DASH') return { ok: false, cost: 0, reason: '冲刺不能攀爬；请使用转移、冲锋或后撤' }
-  if (climbing && !destinationPlatform) return { ok: false, cost: 0, reason: '未选择可攀爬高台' }
-  if (dropping && !originPlatform) return { ok: false, cost: 0, reason: '当前位置不在高台上' }
-  if (climbing && fromHeight !== 0) return { ok: false, cost: 0, reason: '跨层攀爬须逐层完成' }
-  if (dropping && toHeight !== 0) return { ok: false, cost: 0, reason: '跨层跳落须逐层完成' }
-  if (dropping && originPlatform && circleInsidePolygon(to, radius, originPlatform.polygon)) return { ok: false, cost: 0, reason: '请将跳落落点放在高台边缘之外' }
+interface SegmentCosts {
+  horizontal: number
+  climb: number
+  drop: number
+  accessible: Set<string>
+}
 
-  if (climbing && destinationPlatform) {
-    const nearbyWall = map.terrain.some(t => t.pieceId === destinationPlatform.pieceId && t.climbable &&
-      Math.max(0, distanceToPolygon(from, t.polygon) - radius) <= 1 + 1e-6)
-    if (!nearbyWall) return { ok: false, cost: 0, reason: '攀爬起点须在可见墙体水平 1″ 范围内' }
+const EPS = 1e-7
+const roundDistance = (distance: number) => Math.ceil(distance - EPS)
+
+/** The single-destination entry point uses the same checks as multi-segment moves. */
+export function evaluateElevationMove(input: ElevationMoveInput & { from: Point; to: Point; fromHeight: number; toHeight: number }) {
+  const { ok, cost, reason } = evaluateElevationRoute({
+    ...input, route: [{ ...input.from, height: input.fromHeight }, { ...input.to, height: input.toHeight }],
+  })
+  return reason ? { ok, cost, reason } : { ok, cost }
+}
+
+/** Players plot straight increments. Ascents and drops are totaled before rounding. */
+export function evaluateElevationRoute(input: ElevationMoveInput & {
+  route: ElevationStep[]
+  obstructionAt?: (step: ElevationStep) => string | undefined
+}): PlanarRoute {
+  const { map, radius, allowance, action, route, obstructionAt } = input
+  const platforms = map.platforms ?? []
+  const costs: SegmentCosts = { horizontal: 0, climb: 0, drop: 0, accessible: new Set() }
+  const total = () => costs.horizontal + (costs.climb ? Math.max(2, roundDistance(costs.climb)) : 0) +
+    Math.max(0, roundDistance(costs.drop - 2)) + costs.accessible.size
+  const result = (reason?: string): PlanarRoute => ({ ok: !reason, path: route, cost: total(), ...(reason ? { reason } : {}) })
+
+  const coversBase = (polygon: Point[], point: Point) => pointInPolygon(point, polygon) || distanceToPolygon(point, polygon) < radius - EPS
+  const supports = (platform: typeof platforms[number], point: Point) => circleInsidePolygon(point, radius, platform.polygon) &&
+    !platform.gaps?.some(gap => coversBase(gap, point))
+  const platformAt = (point: ElevationStep) => point.height > 0 ? platforms.find(p => p.height === point.height && supports(p, point)) : undefined
+  const inside = (point: Point) => point.x >= radius - EPS && point.y >= radius - EPS &&
+    point.x <= map.bounds.w - radius + EPS && point.y <= map.bounds.h - radius + EPS
+  const largeBase = radius * 50.8 > 50 + EPS
+
+  if (route.length < 2) return result('请选择移动落点')
+  if (!route.every(step => Number.isFinite(step.x) && Number.isFinite(step.y) && Number.isFinite(step.height) && step.height >= 0 && inside(step))) return result('底座必须完全位于战场内，并使用有效楼层')
+
+  for (let index = 1; index < route.length; index++) {
+    const from = route[index - 1]!, to = route[index]!
+    const origin = platformAt(from), destination = platformAt(to)
+    if (from.height > 0 && !origin) return result('起点的底座须完整位于高台')
+    if (to.height > 0 && !destination) return result('落点的底座须完整位于高台，并避开楼板缺口')
+
+    const length = Math.hypot(to.x - from.x, to.y - from.y)
+    const ascent = to.height - from.height
+    const jumping = Boolean(origin && destination && origin.id !== destination.id && from.height > 2 && Math.abs(ascent) <= 1)
+    const climbing = ascent > 0 && !jumping
+    const dropping = ascent < 0 && !jumping
+    if (origin && destination && (climbing || jumping)) {
+      const fromEdge = insideIntervals(from, to, origin.polygon)[0]?.[1] ?? 0
+      const toEdge = insideIntervals(from, to, destination.polygon).at(-1)?.[0] ?? 1
+      const gap = length * Math.max(0, toEdge - fromEdge)
+      if (jumping && gap > 4 + EPS) return result('跨台距离不能超过 4″')
+      if (climbing && gap > 1 + EPS) return result('连续攀爬的下一处地形须在水平 1″ 内')
+    }
+
+    if (climbing) {
+      if (action === 'DASH') return result('冲刺不能攀爬；请使用转移、冲锋或后撤')
+      if (origin && ascent > 3 + EPS) return result('连续攀爬的下一处地形须在垂直 3″ 内')
+      const nearbyWall = map.terrain.some(t => destination && t.pieceId === destination.pieceId && t.climbable &&
+        Math.max(0, distanceToPolygon(from, t.polygon) - radius) <= 1 + EPS)
+      if (!nearbyWall) return result('攀爬起点须在对应墙体水平 1″ 范围内')
+      costs.climb += ascent
+    }
+    if (dropping) {
+      if (destination) return result('请先跳落到地面，或选择可跨越的高台')
+      if (origin && circleInsidePolygon(to, radius, origin.polygon)) return result('请将跳落落点放在高台边缘之外')
+      costs.drop += -ascent
+    }
+    costs.horizontal += roundDistance(length)
+
+    const subdivisions = Math.max(1, Math.ceil(length / .08))
+    let reachedDestination = false
+    for (let sample = 1; sample <= subdivisions; sample++) {
+      const fraction = sample / subdivisions
+      const point = { x: from.x + (to.x - from.x) * fraction, y: from.y + (to.y - from.y) * fraction }
+      const onOrigin = Boolean(origin && pointInPolygon(point, origin.polygon))
+      const onDestination = Boolean(destination && pointInPolygon(point, destination.polygon))
+      reachedDestination ||= onDestination
+      if ([origin, destination].some(platform => platform?.gaps?.some(gap => coversBase(gap, point)))) {
+        return result('路线经过标为阻拦地形的楼板缺口')
+      }
+      if (!jumping && ascent === 0 && from.height > 0 && !platforms.some(p => p.height === from.height && supports(p, point))) {
+        return result('高台上的平移不能穿过没有平台支撑的空隙')
+      }
+      const height = sample === subdivisions ? to.height : jumping && !onOrigin && !onDestination ? Math.max(from.height, to.height)
+        : (climbing || jumping) && reachedDestination ? to.height : dropping && !onOrigin ? to.height : from.height
+      if (largeBase && platforms.some(platform => platform.ceiling && height < platform.height && coversBase(platform.polygon, point))) {
+        const transitioning = [climbing ? destination : undefined, dropping ? origin : undefined].some(platform => platform?.ceiling && coversBase(platform.polygon, point))
+        if (!transitioning || sample === subdivisions) return result('此底座无法从顶盖下方通过')
+      }
+      const terrain = map.terrain.filter(feature => {
+        if ((climbing || dropping) && feature.climbable && ((origin && feature.pieceId === origin.pieceId) || (destination && feature.pieceId === destination.pieceId))) return false
+        return feature.bottom === undefined || feature.top === undefined || (feature.bottom <= height && feature.top > height)
+      })
+      if (circleHitsBlockingTerrain(point, radius, terrain)) return result('路线穿过阻拦地形，请调整路径点')
+      for (const feature of map.terrain) {
+        if (feature.accessible && !feature.advisoryOnly && (feature.top === undefined || height <= feature.top) && pointInPolygon(point, feature.polygon)) {
+          costs.accessible.add(feature.id)
+        }
+      }
+      const obstruction = obstructionAt?.({ ...point, height })
+      if (obstruction) return result(obstruction)
+    }
   }
-
-  const verticalCost = climbing ? Math.max(2, Math.ceil(toHeight - fromHeight)) : dropping ? Math.max(0, Math.ceil(fromHeight - toHeight - 2)) : 0
-  let cost = Math.ceil(horizontal - 1e-9) + verticalCost
-
-  const steps = Math.max(1, Math.ceil(horizontal / 0.1))
-  const crossedAccessible = new Set<string>()
-  for (let i = 1; i <= steps; i++) {
-    const p = { x: from.x + (to.x - from.x) * i / steps, y: from.y + (to.y - from.y) * i / steps }
-    for (const feature of map.terrain) if (feature.accessible && pointInPolygon(p, feature.polygon)) crossedAccessible.add(feature.id)
-    if (p.x < radius || p.y < radius || p.x > map.bounds.w - radius || p.y > map.bounds.h - radius) return { ok: false, cost, reason: '移动路径不能离开战场' }
-    if (fromHeight > 0 && toHeight === fromHeight && !map.platforms?.some(platform => platform.height === fromHeight && circleInsidePolygon(p, radius, platform.polygon))) return { ok: false, cost, reason: '高台上的平移不能穿过没有平台支撑的空隙' }
-    const terrain = climbing || dropping
-      ? map.terrain.filter(t => t.pieceId !== (destinationPlatform ?? originPlatform)?.pieceId)
-      : fromHeight > 0 ? map.terrain.filter(t => t.pieceId !== originPlatform?.pieceId) : map.terrain
-    if (circleHitsBlockingTerrain(p, radius, terrain)) return { ok: false, cost, reason: '路径穿过阻拦地形；请分段绕行' }
-  }
-  cost += crossedAccessible.size
-  if (cost > allowance) return { ok: false, cost, reason: `移动需 ${cost}″，本行动只有 ${allowance}″（水平、攀爬／跳落与可通行地形分别计费）` }
-  return { ok: true, cost }
+  if (total() > allowance) return result('路径超过本次行动可用的移动距离')
+  return result()
 }

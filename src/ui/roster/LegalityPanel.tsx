@@ -21,9 +21,9 @@ export function LegalityPanel({ result, sideLabel, onLocate }: { result: RosterL
         ))}
         {result.checks.length === 0 && <li className="muted">未选阵营</li>}
       </ul>
-      <p className={`verdict ${result.legal ? 'ok' : 'warn'}`}>
+      {result.checks.length > 0 && <p className={`verdict ${result.legal ? 'ok' : 'warn'}`}>
         {result.legal ? '阵容合规' : '存在违规，先解决再进入对局'}
-      </p>
+      </p>}
     </aside>
   )
 }

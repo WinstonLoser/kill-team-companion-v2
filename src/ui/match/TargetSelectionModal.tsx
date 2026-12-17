@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { useMatchStore, packOfFaction, geometryBoard, geometryPlacement } from '../../state/matchStore'
+import { useMatchStore, matchHeightMode, packOfFaction, geometryBoard, geometryPlacement } from '../../state/matchStore'
 import { UnitPortrait } from '../components/UnitPortrait/UnitPortrait'
 import { getAvatarUrl } from '../../utils/avatars'
 import { sharedCoverObscuredTerrain, validateTarget } from '../../geometry'
@@ -9,6 +9,7 @@ export function TargetSelectionModal({
   kind,
   heightOnly = false,
   initialTargetUid = null,
+  fixedTarget = false,
   onClose,
   onConfirm
 }: {
@@ -16,11 +17,12 @@ export function TargetSelectionModal({
   kind: 'SHOOT' | 'MELEE'
   heightOnly?: boolean
   initialTargetUid?: string | null
+  fixedTarget?: boolean
   onClose: () => void
   onConfirm: (targetUid: string) => void
 }) {
   const tokens = useMatchStore((s) => s.tokens)
-  const heightMode = useMatchStore((s) => s.heightMode)
+  const heightMode = useMatchStore(matchHeightMode)
   const setOverride = useMatchStore((s) => s.setOverride)
   const clearOverride = useMatchStore((s) => s.clearOverride)
   const mapPack = useMatchStore((s) => s.mapPack)
@@ -40,7 +42,7 @@ export function TargetSelectionModal({
   const atkThemeColor = `rgb(${atkUiTheme.primaryRgb})`
 
   // Enemies that are alive and placed
-  const enemies = tokens.filter((t) => t.side !== attacker.side && t.alive && t.placed)
+  const enemies = tokens.filter((t) => t.side !== attacker.side && t.alive && t.placed && (!fixedTarget || t.uid === initialTargetUid))
 
   const handleConfirm = () => {
     if (!selectedTarget) return

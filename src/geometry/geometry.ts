@@ -20,8 +20,16 @@ export interface TerrainFeature {
   accessible?: boolean
   /** 明确标记门，供后续隔门近战与门状态规则识别。 */
   isDoor?: boolean
+  /** Tomb World access point. Hatchways start closed; an open point is exposed. */
+  hatch?: 'closed' | 'open'
+  /** `true` is retained for maps that already mark an opened breach point. */
+  breachPoint?: 'closed' | 'open' | true
   /** 只标位置，不自动参与二维裁定（复杂/不确定附件）。 */
   advisoryOnly?: boolean
+  /** Exposed terrain still affects movement but never gives cover or obscuring. */
+  exposed?: boolean
+  /** Armageddon barred opening: visibility is possible only within 1″ of an endpoint. */
+  barred?: boolean
   vantage?: boolean
   climbable?: boolean
   difficult?: boolean // 困难地形（移动修正；D2 AC2）
@@ -40,7 +48,10 @@ export interface OperativePlacement {
 export interface Board {
   terrain: TerrainFeature[]
   operatives: OperativePlacement[]
-  platforms?: { id: string; polygon: Polygon; height: number; targetingHeight?: number }[]
+  doorsTransparentForControl?: boolean
+  wallDistances?: boolean
+  platforms?: { id: string; pieceId?: string; polygon: Polygon; height: number; targetingHeight?: number; gaps?: Polygon[] }[]
+  searchlights?: { id: string; pos: Point; height: number; insideRampart: Polygon; lowSections?: [Polygon, Polygon] }[]
 }
 
 export type Confidence = 'CLEAR' | 'AMBIGUOUS'
@@ -147,7 +158,7 @@ function segIntersectsPoly(a: Point, b: Point, poly: Polygon): boolean {
   return false
 }
 /** 线段在多边形内部的参数区间。 */
-function insideIntervals(a: Point, b: Point, poly: Polygon): [number, number][] {
+export function insideIntervals(a: Point, b: Point, poly: Polygon): [number, number][] {
   if (poly.length < 3) return []
   const ts = [0, 1]
   const dx = b.x - a.x, dy = b.y - a.y
@@ -184,12 +195,14 @@ function crossesPlatform(a: Point, b: Point, za: number, zb: number, board: Boar
     const level = p.targetingHeight ?? p.height
     if (Math.abs(za - level) < 1e-6 || Math.abs(zb - level) < 1e-6) return false
     const t = (level - za) / (zb - za)
-    return t > 1e-6 && t < 1 - 1e-6 && pointInPoly({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t }, p.polygon)
+    if (t <= 1e-6 || t >= 1 - 1e-6) return false
+    const point = { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t }
+    return (pointInPoly(point, p.polygon) || Boolean(p.gaps?.some(gap => pointInPoly(point, gap))))
   })
 }
 export function targetingHeight(placement: OperativePlacement, board: Board): number {
   const height = placement.height ?? 0
-  const platform = board.platforms?.find(p => Math.abs(p.height - height) < 1e-6 && pointInPoly(placement.pos, p.polygon))
+  const platform = board.platforms?.find(p => Math.abs(p.height - height) < 1e-6 && pointInPoly(placement.pos, p.polygon) && !p.gaps?.some(gap => pointInPoly(placement.pos, gap)))
   return platform?.targetingHeight ?? height
 }
 function distPointSeg(p: Point, a: Point, b: Point): number {
@@ -219,12 +232,13 @@ function minVertexDistToSeg(poly: Polygon, a: Point, b: Point): number {
 
 /** 单条视线段被 BLOCKING 阻断情况：{blocked, clearance}。 */
 function losSegment(a: Point, b: Point, board: Board, za = 0, zb = 0): { blocked: boolean; clearance: number } {
-  const blockers = board.terrain.filter((t) => (t.kind === 'BLOCKING' || t.isDoor) && !t.advisoryOnly)
+  const blockers = board.terrain.filter((t) => (t.kind === 'BLOCKING' || t.barred || (t.isDoor && t.hatch !== 'open' && t.breachPoint !== 'open' && t.breachPoint !== true)) && !t.advisoryOnly)
   let blocked = false
   let clearance = Infinity
   for (const blk of blockers) {
     const poly = blk.polygon
     if (poly.length < 2) continue
+    if (blk.barred && (nearestPoly(a, poly) <= 1 || nearestPoly(b, poly) <= 1)) continue
     // P8：端点站于此地形内（部署于废墟常见）→ 不当它阻断自身视线
     if (pointInPoly(a, poly) || pointInPoly(b, poly)) continue
     if (crossesVolume(a, b, za, zb, blk)) blocked = true
@@ -291,6 +305,32 @@ export function losFinding(attacker: Point, target: Point, board: Board, options
   return finding('LOS', anyClear, anyClear ? best : -1)
 }
 
+function searchlightFor(op: OperativePlacement, board: Board) {
+  if ((op.height ?? 0) !== 0) return undefined
+  const touches = (placement: OperativePlacement, polygon: Polygon) => (placement.height ?? 0) === 0 &&
+    (pointInPoly(placement.pos, polygon) || nearestPoly(placement.pos, polygon) <= placement.baseRadius + 1e-6)
+  const standard = (placement: OperativePlacement, rampart: Polygon) => placement.baseRadius * 50.8 <= 32 + 1e-6 && touches(placement, rampart)
+  return board.searchlights?.find(light => {
+    if (standard(op, light.insideRampart)) return true
+    if (op.baseRadius * 50.8 <= 32 + 1e-6 || !light.lowSections?.every(section => touches(op, section))) return false
+    const others = board.operatives.filter(token => token.operativeId !== op.operativeId)
+    if (others.some(token => standard(token, light.insideRampart))) return false
+    const large = [op, ...others.filter(token => token.baseRadius * 50.8 > 32 + 1e-6 && light.lowSections!.every(section => touches(token, section)))]
+    return large.sort((a, b) => a.operativeId.localeCompare(b.operativeId))[0]?.operativeId === op.operativeId
+  })
+}
+
+export function operativeVisibility(attacker: OperativePlacement, target: OperativePlacement, board: Board, useBaseEdge = true): GeometryFinding {
+  const options = { targetBaseRadius: useBaseEdge ? target.baseRadius : 0, attackerHeight: targetingHeight(attacker, board), targetHeight: targetingHeight(target, board) }
+  const ordinary = losFinding(attacker.pos, target.pos, board, options)
+  if (ordinary.finalValue) return ordinary
+  const sourceLight = searchlightFor(attacker, board), targetLight = searchlightFor(target, board)
+  if (sourceLight && losFinding(sourceLight.pos, target.pos, board, { ...options, attackerHeight: sourceLight.height - 1.25 }).finalValue) return finding('LOS', true, 1)
+  if (targetLight && losFinding(attacker.pos, targetLight.pos, board, { ...options, targetHeight: targetLight.height - 1.25, targetBaseRadius: 0 }).finalValue) return finding('LOS', true, 1)
+  if (sourceLight && targetLight && losFinding(sourceLight.pos, targetLight.pos, board, { attackerHeight: sourceLight.height - 1.25, targetHeight: targetLight.height - 1.25 }).finalValue) return finding('LOS', true, 1)
+  return ordinary
+}
+
 function intervenesForCover(attacker: Point | undefined, target: Point, radius: number, terrain: TerrainFeature, attackerHeight = 0, targetHeight = 0): boolean {
   if (!attacker) return true
   return [target, ...sightPoints(attacker, target, radius)].some(point => crossesVolume(attacker, point, attackerHeight, targetHeight, terrain))
@@ -299,7 +339,7 @@ function intervenesForCover(attacker: Point | undefined, target: Point, radius: 
 /** 掩护：目标底座 1" 内有介入地形；与攻击方底座相距 2" 内则失去掩护。 */
 export function coverFinding(target: Point, board: Board, otherOperatives: Point[], targetRadius = 0, attackerRadius = 0, attackerHeight = 0, targetHeight = 0): GeometryFinding {
   const attacker = otherOperatives[0]
-  const coverTerrain = board.terrain.filter((t) => (t.kind === 'COVER' || t.kind === 'BLOCKING') && !t.advisoryOnly && intervenesForCover(attacker, target, targetRadius, t, attackerHeight, targetHeight))
+  const coverTerrain = board.terrain.filter((t) => (t.kind === 'COVER' || t.kind === 'BLOCKING') && !t.advisoryOnly && !t.exposed && intervenesForCover(attacker, target, targetRadius, t, attackerHeight, targetHeight))
   let nearestCover = Infinity
   for (const c of coverTerrain) nearestCover = Math.min(nearestCover, nearestPoly(target, c.polygon))
   const inCover = nearestCover <= 1 + targetRadius
@@ -316,7 +356,7 @@ export function coverFinding(target: Point, board: Board, otherOperatives: Point
 /** 当前二维棋盘中，提供目标掩护的最近一块地形类型。 */
 export function coverTerrainClass(target: Point, board: Board, attacker?: Point, targetRadius = 0, attackerHeight = 0, targetHeight = 0): 'LIGHT' | 'HEAVY' | 'NONE' {
   const candidates = board.terrain
-    .filter(t => (t.kind === 'COVER' || t.kind === 'BLOCKING') && !t.advisoryOnly && intervenesForCover(attacker, target, targetRadius, t, attackerHeight, targetHeight))
+    .filter(t => (t.kind === 'COVER' || t.kind === 'BLOCKING') && !t.advisoryOnly && !t.exposed && intervenesForCover(attacker, target, targetRadius, t, attackerHeight, targetHeight))
     .map(t => ({ distance: nearestPoly(target, t.polygon), type: t.terrainClass ?? (t.kind === 'BLOCKING' ? 'HEAVY' : 'LIGHT') }))
     .filter(t => t.distance <= 1 + targetRadius)
     .sort((a, b) => a.distance - b.distance)
@@ -331,7 +371,7 @@ export function obscuredFinding(attacker: Point, target: Point, board: Board, at
   const to = 1 + targetRadius
   const start = spatialDistance > from + to ? { x: attacker.x + (target.x - attacker.x) * from / spatialDistance, y: attacker.y + (target.y - attacker.y) * from / spatialDistance } : attacker
   const end = spatialDistance > from + to ? { x: target.x + (attacker.x - target.x) * to / spatialDistance, y: target.y + (attacker.y - target.y) * to / spatialDistance } : target
-  const obscured = board.terrain.some(t => !t.advisoryOnly && (
+  const obscured = board.terrain.some(t => !t.advisoryOnly && !t.exposed && (
     (t.kind === 'OBSCURING' && pointInPoly(target, t.polygon)) ||
     (spatialDistance > from + to && t.terrainClass === 'HEAVY' && crossesVolume(start, end, attackerHeight + (targetHeight - attackerHeight) * from / spatialDistance, targetHeight + (attackerHeight - targetHeight) * to / spatialDistance, t))
   ))
@@ -345,15 +385,47 @@ export function sharedCoverObscuredTerrain(attacker: OperativePlacement, target:
     Math.max(0, Math.hypot(target.pos.x - attacker.pos.x, target.pos.y - attacker.pos.y) - attacker.baseRadius - target.baseRadius),
     targetHeight - attackerHeight,
   )
-  return basesApart > 2 && board.terrain.some(t => t.terrainClass === 'HEAVY' && !t.advisoryOnly &&
+  return basesApart > 2 && board.terrain.some(t => t.terrainClass === 'HEAVY' && !t.advisoryOnly && !t.exposed &&
     nearestPoly(target.pos, t.polygon) <= 1 + target.baseRadius &&
     intervenesForCover(attacker.pos, target.pos, target.baseRadius, t, attackerHeight, targetHeight) &&
     obscuredFinding(attacker.pos, target.pos, { terrain: [t], operatives: [] }, attacker.baseRadius, target.baseRadius, attackerHeight, targetHeight).finalValue)
 }
 
+/** Tomb World measures around wall corners and ends. */
+function aroundWalls(a: Point, b: Point, terrain: TerrainFeature[]): number {
+  const walls = terrain.filter(feature => feature.kind === 'BLOCKING' && !feature.advisoryOnly && !feature.accessible)
+  const clear = (from: Point, to: Point) => !walls.some(wall => insideIntervals(from, to, wall.polygon).some(([start, end]) => {
+    const midpoint = (start + end) / 2
+    const point = { x: from.x + (to.x - from.x) * midpoint, y: from.y + (to.y - from.y) * midpoint }
+    return nearestPoly(point, wall.polygon) > 1e-7
+  }))
+  const length = (from: Point, to: Point) => Math.hypot(to.x - from.x, to.y - from.y)
+  if (clear(a, b)) return length(a, b)
+  const points = [a, b, ...walls.flatMap(wall => wall.polygon)]
+  const distances = points.map((_, index) => index === 0 ? 0 : Infinity)
+  const visited = new Set<number>()
+  for (let count = 0; count < points.length; count++) {
+    let next = -1
+    for (const [index, distance] of distances.entries()) {
+      if (!visited.has(index) && distance < (next < 0 ? Infinity : distances[next]!)) next = index
+    }
+    if (next < 0 || next === 1) return next === 1 ? distances[1]! : Infinity
+    visited.add(next)
+    for (const [index, point] of points.entries()) {
+      if (visited.has(index)) continue
+      const possible = distances[next]! + length(points[next]!, point)
+      if (possible < distances[index]! && clear(points[next]!, point)) distances[index] = possible
+    }
+  }
+  return Infinity
+}
+
 /** 射程：双方底座最近点距离 ≤ range。 */
-export function rangeFinding(attacker: OperativePlacement, target: OperativePlacement, range: number): GeometryFinding {
-  const horizontal = Math.max(0, Math.hypot(target.pos.x - attacker.pos.x, target.pos.y - attacker.pos.y) - attacker.baseRadius - target.baseRadius)
+export function rangeFinding(attacker: OperativePlacement, target: OperativePlacement, range: number, board?: Board): GeometryFinding {
+  const direct = Math.hypot(target.pos.x - attacker.pos.x, target.pos.y - attacker.pos.y)
+  const centerDistance = board?.wallDistances && Number.isFinite(range) && direct - attacker.baseRadius - target.baseRadius <= range
+    ? aroundWalls(attacker.pos, target.pos, board.terrain) : direct
+  const horizontal = Math.max(0, centerDistance - attacker.baseRadius - target.baseRadius)
   const nearest = Math.hypot(horizontal, (target.height ?? 0) - (attacker.height ?? 0))
   const inRange = nearest <= range
   return finding('RANGE', inRange, range - nearest)
@@ -419,17 +491,24 @@ export function validateTarget(
 ): EligibilityResult {
   const overrides = options?.findingOverrides
   const attackerTargetingHeight = targetingHeight(attacker, board), targetTargetingHeight = targetingHeight(target, board)
-  const los = applyOverride(losFinding(attacker.pos, target.pos, board, { targetBaseRadius: target.baseRadius, attackerHeight: attackerTargetingHeight, targetHeight: targetTargetingHeight }), overrides)
+  const los = applyOverride(operativeVisibility(attacker, target, board), overrides)
   let cover = applyOverride(coverFinding(target.pos, board, otherOperatives, target.baseRadius, attacker.baseRadius, attackerTargetingHeight, targetTargetingHeight), overrides)
-  let obscured = applyOverride(obscuredFinding(attacker.pos, target.pos, board, attacker.baseRadius, target.baseRadius, attackerTargetingHeight, targetTargetingHeight), overrides)
-  if (cover.finalValue && obscured.finalValue && sharedCoverObscuredTerrain(attacker, target, board)) {
+  // A platform and the Heavy pieces of its own terrain feature count as connected.
+  const connected = board.platforms?.filter(platform => [attacker, target].some(op =>
+    Math.abs((op.height ?? 0) - platform.height) < 1e-6 && pointInPoly(op.pos, platform.polygon) && !platform.gaps?.some(gap => pointInPoly(op.pos, gap))))
+  const pieces = new Set(connected?.flatMap(platform => platform.pieceId ? [platform.pieceId] : []))
+  const obscuringBoard = pieces.size ? { ...board, terrain: board.terrain.filter(terrain => !(terrain.terrainClass === 'HEAVY' && terrain.pieceId && pieces.has(terrain.pieceId))) } : board
+  let obscured = searchlightFor(attacker, board) || searchlightFor(target, board) ? finding('OBSCURED', false, 1)
+    : applyOverride(obscuredFinding(attacker.pos, target.pos, obscuringBoard, attacker.baseRadius, target.baseRadius, attackerTargetingHeight, targetTargetingHeight), overrides)
+  if (cover.finalValue && obscured.finalValue && sharedCoverObscuredTerrain(attacker, target, obscuringBoard)) {
     if (options?.terrainChoice === 'OBSCURED') cover = { ...cover, finalValue: false }
     else obscured = { ...obscured, finalValue: false }
   }
-  const rangeF = applyOverride(rangeFinding(attacker, target, range), overrides)
-  // 沃库斯门在控制范围判定中不阻断可见性，但仍阻断正常射击视线。
-  const controlLos = board.terrain.some(t => t.isDoor)
-    ? losFinding(attacker.pos, target.pos, { ...board, terrain: board.terrain.filter(t => !t.isDoor) }, { targetBaseRadius: target.baseRadius, attackerHeight: attackerTargetingHeight, targetHeight: targetTargetingHeight }).finalValue
+  const rangeF = applyOverride(rangeFinding(attacker, target, range, board), overrides)
+  // 沃库斯和 Armageddon 的可穿越门在控制范围判定中不阻断可见性。
+  const controlTerrain = board.doorsTransparentForControl === false ? board.terrain : board.terrain.filter(t => !t.isDoor)
+  const controlLos = controlTerrain.length !== board.terrain.length
+    ? operativeVisibility(attacker, target, { ...board, terrain: controlTerrain }).finalValue
     : los.finalValue
   const controlVisibility = overrides?.find(o => o.kind === 'LOS')?.finalValue ?? controlLos
   const engaged = applyOverride(engagementFinding(attacker, target, controlVisibility), overrides)
@@ -447,7 +526,7 @@ export function validateTarget(
     const friendlyPlacements = options?.friendlyPlacements
     const friendlyEngaged = friendlyPlacements
       ? friendlyPlacements.some(fp => {
-          const visible = losFinding(fp.pos, target.pos, { ...board, terrain: board.terrain.filter(t => !t.isDoor) }, { targetBaseRadius: target.baseRadius, attackerHeight: targetingHeight(fp, board), targetHeight: targetTargetingHeight }).finalValue
+          const visible = operativeVisibility(fp, target, { ...board, terrain: controlTerrain }).finalValue
           return engagementFinding(fp, target, visible).finalValue
         })
       : (options?.friendlyPositions ?? []).some(fp => Math.max(0, Math.hypot(target.pos.x - fp.x, target.pos.y - fp.y) - target.baseRadius) <= 1)

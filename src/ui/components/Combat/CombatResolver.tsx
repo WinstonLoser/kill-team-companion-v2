@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react'
-import { DiceInterface } from '../Dice/DiceInterface'
+import { DiceInterface, type CommandRerollOption } from '../Dice/DiceInterface'
 import { type DiceRoll, type RollContext } from '../../../dice/source'
 import { type Pool } from '../../../engine/parry'
 import { MeleeAllocationPanel } from './MeleeAllocationPanel'
@@ -31,6 +31,7 @@ interface CombatResolverProps {
   defenderDamage?: { normal: number, critical: number }
   defenderModifiers?: string[]
   defenderRetainedDice?: DiceRoll[]
+  commandRerolls?: { attacker: CommandRerollOption; defender: CommandRerollOption }
   attackerActions?: CombatAction[]
   defenderActions?: CombatAction[]
   onActionActivated?: (action: CombatAction) => void
@@ -66,6 +67,7 @@ export function CombatResolver({
   defenderDamage,
   defenderModifiers,
   defenderRetainedDice,
+  commandRerolls,
   attackerActions,
   defenderActions,
   onActionActivated,
@@ -194,6 +196,7 @@ export function CombatResolver({
               mode={rollMode}
               modifiers={allModifiers}
               retainedDice={currentRetainedDice}
+              commandReroll={isAttacker ? commandRerolls?.attacker : commandRerolls?.defender}
               onConfirm={currentConfirm}
             />
           </div>

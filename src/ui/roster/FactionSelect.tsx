@@ -1,8 +1,14 @@
 import type { FactionPack } from '../../rules'
 import { factionVisual } from '../visual/factionVisuals'
 
-// T2：阵营选择卡。阵营机制 = 数据；本 Epic 仅死亡天使数据可用（Story 1.3），
-// 军团兵/瘟疫战士置灰标 Epic 2/3。阵营可同可异（AC4）。
+const FACTION_DESCRIPTIONS: Record<string, string> = {
+  angels_of_death: '精锐战士 · 战团战术',
+  legionaries: '混沌印记 · 近战突击',
+  plague_marines: '坚韧防线 · 瘟疫毒素',
+  chaos_cult: '群体行动 · 战场变异',
+  warpcoven: '灵能法术 · 诅咒之礼',
+}
+
 export interface FactionOption {
   id: string
   name: string
@@ -23,24 +29,30 @@ export function FactionSelect({
   onSelect: (f: FactionOption) => void
 }) {
   return (
-    <div className="faction-grid">
-      <h3>选阵营 · {sideLabel}</h3>
+    <section className="faction-grid" aria-label={`${sideLabel}阵营选择`}>
+      <div className="faction-grid-heading"><h3>选择阵营</h3><span>{sideLabel}</span></div>
       <div className="cards">
-        {factions.map((f) => (
-          <button
-            key={f.id}
-            className={`faction-card ${selectedId === f.id ? 'sel' : ''}`}
-            data-faction={f.id}
-            aria-pressed={selectedId === f.id} disabled={!f.available}
-            onClick={() => onSelect(f)}
-            title={f.available ? f.name : `${f.name}（${f.epic ?? '待定'}）`}
+        {factions.map(faction => {
+          const selected = selectedId === faction.id
+          const { iconUrl } = factionVisual(faction.id)
+          return <button
+            key={faction.id}
+            type="button"
+            className={`faction-card ${selected ? 'sel' : ''}`}
+            data-faction={faction.id}
+            aria-pressed={selected}
+            disabled={!faction.available}
+            onClick={() => onSelect(faction)}
+            title={faction.available ? faction.name : `${faction.name}（${faction.epic ?? '待定'}）`}
           >
-            {factionVisual(f.id).iconUrl && <img className="faction-emblem" src={factionVisual(f.id).iconUrl} alt="" aria-hidden="true" />}
-            <span className="faction-number">0{factions.indexOf(f) + 1} / KILL TEAM</span><strong>{f.name}</strong><span className="faction-description">{({angels_of_death:'精锐战士 · 战团战术',legionaries:'混沌印记 · 近战突击',plague_marines:'坚韧防线 · 瘟疫毒素',chaos_cult:'群体行动 · 战场变异',warpcoven:'灵能法术 · 诅咒之礼'} as Record<string,string>)[f.id]}</span>
-            <span className="muted">{f.available ? (selectedId === f.id ? '✓ 已选' : '可选') : `${f.epic ?? '待定'}`}</span>
+            <span className="faction-emblem-plate" aria-hidden="true">{iconUrl && <img className="faction-emblem" src={iconUrl} alt="" />}</span>
+            <strong>{faction.name}</strong>
+            <span className="faction-description">{FACTION_DESCRIPTIONS[faction.id]}</span>
+            {selected && <span className="faction-selected">✓ 已选</span>}
+            {!faction.available && <span className="faction-selected">{faction.epic ?? '待定'}</span>}
           </button>
-        ))}
+        })}
       </div>
-    </div>
+    </section>
   )
 }

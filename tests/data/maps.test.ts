@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { assignedDropZones, loadMapPack, mapWithDeploymentMode } from '../../src/data/maps'
+import { assignedDropZones, importMapPack, loadMapPack, mapWithDeploymentMode } from '../../src/data/maps'
 import openMap from '../../src/data/packs/maps/open.v1.json'
 import ruinMap from '../../src/data/packs/maps/ruin.v1.json'
 import corridorMap from '../../src/data/packs/maps/corridor.v1.json'
@@ -86,5 +86,17 @@ describe('MapPack 加载（Story 1.12）', () => {
 
   it('缺字段 → 抛错（NFR-5 不静默降级）', () => {
     expect(() => loadMapPack({ mapId: 'x' })).toThrow(/missing/)
+  })
+
+  it('本地导入保留赛事编号、来源与楼层，拒绝越界标记和不完整赛事布局', () => {
+    const registered = {
+      ...VOLKUS_MAPS[0]!, objectives: [{ id: '1', pos: { x: 20, y: 5 }, controlRange: 1, height: 3 }],
+      approvedOps2026: { killzone: 'volkus', layout: 4, source: '测试用本地配置' },
+    }
+    expect(importMapPack(registered).approvedOps2026?.layout).toBe(4)
+    expect(() => importMapPack({ ...registered, objectives: [] })).toThrow(/目标点和地形/)
+    expect(() => importMapPack({ ...registered, objectives: [{ ...registered.objectives[0]!, pos: { x: 31, y: 5 } }] })).toThrow(/目标点/)
+    expect(() => importMapPack({ ...registered, objectives: [{ ...registered.objectives[0]!, pos: { x: 15, y: 1 } }] })).toThrow(/对应的楼板/)
+    expect(() => importMapPack({ ...registered, dropZones: { a: [{ x: 0, y: 0 }, { x: 1, y: 1 }, { x: 2, y: 2 }], b: registered.dropZones.b } })).toThrow(/面积/)
   })
 })

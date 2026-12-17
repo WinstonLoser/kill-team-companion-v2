@@ -73,6 +73,36 @@ describe('立体地形射线', () => {
 })
 
 describe('LOS', () => {
+  it('Tomb World 有墙时，有限射程须量过墙角；舱门打开后可以直量', () => {
+    const a = op('a', 4, 5), b = op('b', 6, 5)
+    const wall = { id: 'wall', kind: 'BLOCKING' as const, polygon: [{ x: 4.9, y: 1 }, { x: 5.1, y: 1 }, { x: 5.1, y: 9 }, { x: 4.9, y: 9 }] }
+    const board = { terrain: [wall], operatives: [a, b], wallDistances: true }
+    expect(rangeFinding(a, b, 3).finalValue).toBe(true)
+    expect(rangeFinding(a, b, 3, board).finalValue).toBe(false)
+    expect(rangeFinding(a, b, 9, board).finalValue).toBe(true)
+    expect(rangeFinding(a, b, 3, { ...board, terrain: [{ ...wall, kind: 'COVER', accessible: true, hatch: 'open' }] }).finalValue).toBe(true)
+  })
+  it('Armageddon 探照灯允许双向改用灯位，同时移除遮蔽', () => {
+    const polygon = [{ x: 5, y: 3 }, { x: 6, y: 3 }, { x: 6, y: 7 }, { x: 5, y: 7 }]
+    const terrain = [{ id: 'wall', kind: 'BLOCKING' as const, terrainClass: 'HEAVY' as const, polygon }]
+    const near = op('near', 2, 5), away = op('away', 9, 5)
+    const board: Board = { terrain, operatives: [near, away] }
+    expect(validateTarget(near, away, 8, board, [near.pos]).findings.find(f => f.kind === 'LOS')?.finalValue).toBe(false)
+    board.searchlights = [{ id: 'light', pos: { x: 6.5, y: 5 }, height: 1.25,
+      insideRampart: [{ x: 1, y: 4 }, { x: 1.5, y: 4 }, { x: 1.5, y: 6 }, { x: 1, y: 6 }] }]
+    for (const [attacker, target] of [[near, away], [away, near]] as const) {
+      const result = validateTarget(attacker, target, 8, board, [attacker.pos])
+      expect(result.findings.find(f => f.kind === 'LOS')?.finalValue).toBe(true)
+      expect(result.findings.find(f => f.kind === 'OBSCURED')?.finalValue).toBe(false)
+      expect(validateTarget(attacker, target, 3, board, [attacker.pos]).findings.find(f => f.kind === 'RANGE')?.finalValue).toBe(false)
+    }
+  })
+  it('Armageddon 栅窗阻挡双方都离得远的视线，任一端水平 1 英寸内时可穿窗', () => {
+    const board: Board = { terrain: [{ id: 'barred', kind: 'BLOCKING', barred: true, polygon: [{ x: 4, y: -1 }, { x: 4.2, y: -1 }, { x: 4.2, y: 1 }, { x: 4, y: 1 }] }], operatives: [] }
+    expect(losFinding({ x: 2, y: 0 }, { x: 7, y: 0 }, board).finalValue).toBe(false)
+    expect(losFinding({ x: 3, y: 0 }, { x: 7, y: 0 }, board).finalValue).toBe(true)
+    expect(losFinding({ x: 1, y: 0 }, { x: 5, y: 0 }, board).finalValue).toBe(true)
+  })
   it('仅标位置的沃库斯附件不参与自动视线、掩护与碰撞', () => {
     const polygon = [{ x: 4, y: -2 }, { x: 6, y: -2 }, { x: 6, y: 2 }, { x: 4, y: 2 }]
     const board: Board = { terrain: [

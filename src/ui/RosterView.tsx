@@ -9,6 +9,7 @@ import { LegalityPanel } from './roster/LegalityPanel'
 import { FactionOverview } from './roster/FactionOverview'
 import { FactionWargearSelect } from './roster/FactionWargearSelect'
 import { FACTION_REGISTRY } from '../data/packs'
+import { factionVisual } from './visual/factionVisuals'
 
 // 阵营列表来自统一注册表（src/data/packs/index.ts），全部可用。
 const FACTIONS: FactionOption[] = FACTION_REGISTRY.map((f) => ({ id: f.id, name: f.name, available: true, pack: f.pack }))
@@ -68,22 +69,25 @@ export function RosterView() {
   const sideLabel = (side: Side) => `${side.toUpperCase()} 方`
 
   return (
-    <section className="roster">
-      <div className="roster-intro"><div><span className="eyebrow">MISSION PREPARATION / 任务准备</span><h2>选择阵营，组建你的小队。</h2><p className="muted">为双方配置特工与武器。完成右侧检查后，即可进入战场。</p></div><span className="rules-badge">LITE RULES · 4 转折点</span></div>
+    <section className="roster armour-roster">
+      <div className="roster-intro"><div><h2>选择阵营，组建你的小队。</h2><p className="muted">为双方配置阵营、特工与武器，阵容合规后即可进入对局。</p></div></div>
 
       {/* A/B 双方建队切换 */}
-      <div className="row side-toggle">
+      <div className="row side-toggle" role="group" aria-label="选择要配置的一方">
         {(['a', 'b'] as const).map((side) => {
           const r = side === 'a' ? resultA : resultB
           const e = side === 'a' ? rosterA : rosterB
+          const faction = e.factionId ? factionVisual(e.factionId) : null
           return (
             <button
               key={side}
               className={`side-btn ${side} ${editing === side ? 'active' : ''}`}
+              aria-pressed={editing === side}
               onClick={() => setEditing(side)}
             >
-              {sideLabel(side)}{e.factionId ? ` · ${FACTIONS.find(f => f.id === e.factionId)?.name ?? e.factionId}` : ' · 未选阵营'}
-              <span className={`dot ${r.legal ? 'ok' : 'warn'}`}>{r.legal ? '✓' : '!'}</span>
+              {faction?.iconUrl && <img src={faction.iconUrl} alt="" />}
+              <span className="side-btn-name"><strong>{sideLabel(side)}</strong><span>{faction?.label ?? '未选阵营'}</span></span>
+              <span className={`dot ${r.legal ? 'ok' : 'warn'}`} aria-label={r.legal ? '阵容合规' : '待合规'}>{r.legal ? '✓' : '!'}</span>
             </button>
           )
         })}
@@ -172,7 +176,7 @@ export function RosterView() {
       </div>
 
       {/* T6 进入对局门禁 */}
-      <div className="enter-gate">
+      {pack && <div className="enter-gate">
         <button
           className="primary enter-btn"
           disabled={!bothGreen}
@@ -182,7 +186,7 @@ export function RosterView() {
           {bothGreen ? '进入对局 ▶' : `先满足合法性（${unresolved} 方未合规）`}
         </button>
         {!bothLegal && <span className="muted"> 先解决 {unresolved} 方违规再进入对局</span>}
-      </div>
+      </div>}
     </section>
   )
 }

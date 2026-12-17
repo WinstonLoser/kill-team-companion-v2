@@ -1,0 +1,857 @@
+/* Material and layout shared by the tactical board, deployment tray and operative dossiers. */
+.frontline-terminal, .armour-deploy, .armour-roster {
+  --iron: url('./terminal-materials/gunmetal.jpg');
+  --concrete: url('./terminal-materials/concrete.jpg');
+  --masonry: url('./terminal-materials/masonry.jpg');
+  --tread: url('./terminal-materials/tread.jpg');
+  --armour-text: #f2e6ce;
+  --armour-muted: #c5b69c;
+  --armour-edge: #76664f;
+  --armour-gold: #e9ad52;
+  --armour-cold: #8bd9e2;
+  --armour-panel: linear-gradient(155deg, #111110a6, #11100ee6), var(--iron) center / 340px;
+  --armour-frame: linear-gradient(150deg, #6c615849, #15151357 46%, #0e0e0e69), var(--iron) center / 300px;
+  --armour-inset: inset 0 0 0 2px #11100ebf, inset 0 0 0 3px #ab957043, 0 2px 5px #050505a0;
+  --armour-corners: radial-gradient(circle at 6px 6px, #aca088 0 1px, #1b1814 1.4px 2.7px, transparent 3.2px),
+    radial-gradient(circle at calc(100% - 6px) 6px, #aca088 0 1px, #1b1814 1.4px 2.7px, transparent 3.2px),
+    radial-gradient(circle at 6px calc(100% - 6px), #aca088 0 1px, #1b1814 1.4px 2.7px, transparent 3.2px),
+    radial-gradient(circle at calc(100% - 6px) calc(100% - 6px), #aca088 0 1px, #1b1814 1.4px 2.7px, transparent 3.2px);
+  --side-a: #e2a34d;
+  --side-b: #67c3d0;
+  color: var(--armour-text);
+  color-scheme: dark;
+}
+
+.app:has(.frontline-terminal, .armour-deploy) .topbar {
+  min-height: 52px;
+  gap: .6rem;
+  padding-block: 5px;
+  background: linear-gradient(#0009, #000d), url('./terminal-materials/gunmetal.jpg') center / 340px;
+  border-color: #6a5c48;
+}
+.app:has(.frontline-terminal, .armour-deploy) .topbar h1 { font-size: 1rem; }
+.app:has(.frontline-terminal, .armour-deploy) .topbar h1 small { display: none; }
+.app:has(.frontline-terminal, .armour-deploy) .topbar .brand-mark { width: 34px; height: 34px; border-radius: 4px; }
+.app:has(.frontline-terminal, .armour-deploy) .topbar button { min-height: 33px; padding-block: 4px; }
+.app:has(.frontline-terminal, .armour-deploy) .journey {
+  min-height: 34px;
+  padding-block: 3px;
+  margin: 0;
+  background: #191816;
+  border-color: #5d4f3d;
+}
+.app:has(.frontline-terminal, .armour-deploy) .journey li > span { width: 20px; height: 20px; }
+
+.frontline-terminal {
+  flex: 1;
+  min-height: 0;
+  padding: 6px;
+  gap: 4px;
+  isolation: isolate;
+  background: var(--armour-frame);
+  border: 1px solid #756755;
+  border-radius: 3px;
+}
+.frontline-terminal .terminal-masthead {
+  display: grid;
+  grid-template-columns: 1fr minmax(0, 2.3fr) 1fr;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 14px;
+  margin: 0;
+  min-height: 44px;
+  background: var(--armour-corners), var(--armour-frame);
+  border: 1px solid var(--armour-edge);
+  border-radius: 3px;
+  box-shadow: var(--armour-inset);
+}
+.terminal-masthead > p { color: var(--armour-muted); font-size: .76rem; margin: 0; }
+.terminal-masthead > span { text-align: right; }
+.terminal-masthead h2 {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: .8em;
+  width: min(100%, 31rem);
+  margin: 0 auto;
+  padding: 4px 12px;
+  border: 1px solid #9e8057;
+  background: var(--armour-panel);
+  box-shadow: inset 0 0 0 2px #100f0d, inset 0 0 0 3px #cab38c3e;
+  color: var(--armour-text);
+  font-family: Georgia, 'Songti SC', 'SimSun', serif;
+  font-size: clamp(.93rem, 1.55vw, 1.43rem);
+  letter-spacing: .06em;
+  white-space: nowrap;
+  clip-path: polygon(10px 0, calc(100% - 10px) 0, 100% 30%, 100% 70%, calc(100% - 10px) 100%, 10px 100%, 0 70%, 0 30%);
+}
+.terminal-masthead h2 > span { color: inherit; font-weight: 700; }
+.terminal-masthead h2 strong { padding-left: .8em; border-left: 1px solid #9c805a; color: var(--armour-gold); }
+.frontline-terminal .status-strip {
+  position: static;
+  flex: none;
+  min-width: 0;
+  gap: 4px;
+  padding: 3px 8px;
+  border: 1px solid #676052;
+  border-radius: 2px;
+  background: var(--armour-panel);
+  color: var(--armour-muted);
+}
+.frontline-terminal .status-strip .ss-item { font-size: .75rem; }
+.frontline-terminal .status-strip .ss-item strong { color: var(--armour-text); }
+.frontline-terminal .status-strip .ss-prompt { margin-inline: 4px !important; color: #efcb8b !important; }
+.frontline-terminal .status-strip .error-text { color: #ff9a83; }
+.frontline-terminal .status-strip .ss-controls { gap: 4px !important; flex: 0 0 auto; }
+.frontline-terminal button:not(.token):not(.unit-select), .armour-deploy button:not(.token), .armour-roster .side-btn {
+  border: 1px solid #887352;
+  border-radius: 3px;
+  background-color: #25211c;
+  color: var(--armour-text);
+}
+.frontline-terminal button:not(.token):not(.unit-select):hover:enabled, .armour-deploy button:not(.token):hover:enabled { border-color: #f0b55d; }
+.frontline-terminal button.primary:enabled, .armour-deploy button.primary:enabled, .frontline-terminal .terminal-command button.main-btn:enabled {
+  background: linear-gradient(#a45b20, #6a3918 53%, #46230e);
+  border-color: #f0ae4e;
+  color: #fff3cf;
+  box-shadow: inset 0 0 0 2px #432410, inset 0 0 0 3px #ffd68e74, 0 0 12px #c66e292b;
+}
+.frontline-terminal .play-main {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template: minmax(0, 1fr) / clamp(158px, 16vw, 252px) minmax(0,1fr) clamp(158px, 16vw, 252px);
+  gap: 5px;
+  align-items: stretch;
+}
+.frontline-terminal .play-left-col, .frontline-terminal .play-center-col, .frontline-terminal .play-right-col {
+  grid-area: auto;
+  order: 0;
+  height: 100%;
+  min-height: 0;
+  padding: 0;
+  border: 1px solid #766852;
+  border-radius: 3px;
+  background: var(--armour-corners), var(--armour-panel);
+  box-shadow: var(--armour-inset);
+}
+.frontline-terminal .play-center-col {
+  gap: 0 !important;
+  overflow: hidden;
+  background: radial-gradient(ellipse, #2e2b26, transparent 74%), var(--armour-panel);
+}
+.frontline-terminal .play-board-col { position: relative; flex: 1; min-height: 0; gap: 0; }
+.frontline-terminal .board-viewport { flex: 1; min-height: 0; height: auto; width: 100%; border-radius: 0; }
+.frontline-terminal .elevation-target-preview {
+  position: absolute;
+  z-index: 12;
+  top: 7px;
+  inset-inline: 9px;
+  min-height: 0;
+  height: auto;
+  padding-block: 4px;
+  flex-wrap: nowrap;
+  white-space: nowrap;
+  overflow-x: auto;
+  background: var(--armour-panel);
+  border-color: #ab834e;
+  pointer-events: none;
+}
+.frontline-terminal .elevation-target-preview.is-idle { visibility: hidden; }
+.frontline-terminal .play-board-col > .elevation-move-picker {
+  position: absolute;
+  inset-inline: 7px;
+  bottom: 6px;
+  z-index: 12;
+  background: var(--armour-panel);
+  box-shadow: 0 3px 10px #000b;
+}
+.terminal-floor-key {
+  position: absolute;
+  z-index: 11;
+  right: 9px;
+  bottom: 9px;
+  display: grid;
+  gap: 4px;
+  padding: 5px 7px;
+  border: 1px solid #ab834e;
+  background: var(--armour-panel);
+  font-size: .72rem;
+  pointer-events: none;
+}
+.terminal-moving .terminal-floor-key { display: none; }
+.terminal-floor-key span { display: flex; gap: 7px; align-items: center; }
+.terminal-floor-key span::before { content: ''; width: 14px; height: 14px; background: var(--concrete) center / 32px; border: 1px solid #b6a990; }
+.terminal-floor-key span + span::before { background-image: var(--tread); }
+
+.frontline-terminal .team-panel {
+  --team-trim: var(--side-a);
+  margin: 0;
+  border: none;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  padding: 8px;
+}
+.frontline-terminal .team-panel.b { --team-trim: var(--side-b); }
+.frontline-terminal .team-heading {
+  margin: 0 0 7px;
+  padding: 4px 3px 8px;
+  min-height: 68px;
+  color: var(--armour-text);
+  border-bottom: 1px solid #8a74564f;
+  background: none;
+}
+.frontline-terminal .team-identity { display: flex; gap: .55rem; align-items: center; min-width: 0; }
+.frontline-terminal .team-identity > img { display: block; flex: 0 0 40px; width: 40px; height: 40px; object-fit: contain; filter: drop-shadow(0 1px 5px #0009); }
+.frontline-terminal .team-identity small { color: var(--armour-muted); font-size: .68rem; }
+.frontline-terminal .team-identity strong { font-family: Georgia, 'Songti SC', 'SimSun', serif; font-size: 1.05rem; }
+.frontline-terminal .team-resources span { color: var(--armour-muted); }
+.frontline-terminal .team-resources b { color: var(--team-trim); }
+.frontline-terminal .team-list { max-height: none; overflow: visible; gap: 4px; }
+.frontline-terminal .team-unit {
+  background: linear-gradient(140deg, #302c26a1, #121210c4), var(--iron) center / 300px;
+  border: 1px solid #6e6250;
+  border-radius: 3px;
+  box-shadow: inset 0 0 0 1px #10100e, 0 2px 2px #0005;
+}
+.frontline-terminal .team-unit.selected {
+  border-color: #f1b451;
+  background: radial-gradient(ellipse at 17% 68%, #98652262, transparent 74%), var(--armour-panel);
+  box-shadow: inset 0 0 10px #d681394a, 0 0 9px #d9894654;
+}
+.frontline-terminal .unit-select { gap: 6px; padding: 5px; }
+.frontline-terminal .unit-select img { width: 40px; height: 40px; border: 1.5px solid var(--team-trim); border-radius: 50%; background: #1b1916; }
+.frontline-terminal .unit-info strong { color: var(--armour-text); }
+.frontline-terminal .unit-info > span { color: var(--armour-muted); }
+.frontline-terminal .health-track { background: #171511; height: 3px; }
+.frontline-terminal .health-track span { background: var(--team-trim); }
+.frontline-terminal .unit-wounds { color: var(--armour-text); font-family: Georgia, serif; white-space: nowrap; }
+.frontline-terminal .unit-wounds small { display: inline; color: var(--armour-muted); }
+.frontline-terminal .unit-controls { gap: 4px; }
+.frontline-terminal .unit-controls button { padding-inline: 6px; }
+
+.terminal-command {
+  position: relative;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  min-height: 79px;
+  border: 1px solid var(--armour-edge);
+  border-radius: 3px;
+  background: var(--armour-corners), var(--armour-frame);
+  box-shadow: var(--armour-inset);
+}
+.terminal-orders { flex: 1; min-width: 0; }
+.frontline-terminal .terminal-command .action-bar {
+  display: grid;
+  grid-template-columns: auto minmax(0,1fr) auto;
+  align-items: center;
+  gap: 7px;
+  padding: 2px 4px !important;
+  min-height: 60px;
+  border: 0 !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  background: transparent !important;
+  backdrop-filter: none !important;
+}
+.frontline-terminal .terminal-command .ab-orders, .frontline-terminal .terminal-command .ab-actions,
+.frontline-terminal .terminal-command .action-row { display: flex; flex-wrap: wrap; align-items: center; margin: 0; gap: 4px; }
+.frontline-terminal .terminal-command .ab-actions { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 6.2rem); justify-content: center; }
+.frontline-terminal .terminal-command .order-btn, .frontline-terminal .terminal-command .action-chip,
+.frontline-terminal .terminal-command .action-row button {
+  padding: .36rem .55rem;
+  min-height: 34px;
+  background: var(--armour-panel);
+  border: 1px solid #887352;
+  color: var(--armour-text);
+  box-shadow: inset 0 0 0 2px #11100e;
+  white-space: nowrap;
+}
+.frontline-terminal .terminal-command .order-btn.on, .frontline-terminal .terminal-command .action-chip.armed {
+  background: linear-gradient(#67401d, #312115);
+  border-color: #ffbf69;
+  color: #ffe6ad;
+  box-shadow: inset 0 0 8px #e3a5314f, 0 0 9px #e19a3c58;
+}
+.frontline-terminal .terminal-command .chip-ap { color: var(--armour-muted); }
+.frontline-terminal .terminal-command .ap-display { color: var(--armour-muted); font-size: .74rem; }
+.frontline-terminal .terminal-command .ab-label { display: none; }
+.terminal-idle { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)) minmax(0,1.25fr); gap: 8px; align-items: center; }
+.terminal-idle :is(button,span), .terminal-tools > summary {
+  padding: .55rem;
+  background: var(--armour-panel);
+  border: 1px solid #856c4d;
+  border-radius: 3px;
+  box-shadow: inset 0 0 0 2px #171511;
+  color: var(--armour-muted);
+  text-align: center;
+  font-size: .8rem;
+}
+.terminal-idle span:last-child { border-color: #c1904f; color: #f1cc92; }
+.app:has(.frontline-terminal, .armour-deploy) .phase-notice {
+  background: linear-gradient(#211b16e0, #1b1613f2), url('./terminal-materials/gunmetal.jpg') center / 300px;
+}
+.terminal-tools { flex: 0 0 auto; }
+.terminal-tools > summary { cursor: pointer; list-style: none; color: var(--armour-text); }
+.terminal-tools > summary::after { content: ' ▴'; color: var(--armour-gold); }
+.terminal-tools[open] > summary::after { content: ' ▾'; }
+.terminal-tools-content {
+  position: absolute;
+  bottom: calc(100% + 3px);
+  right: 0;
+  display: grid;
+  gap: .4rem;
+  width: min(40rem, 95vw);
+  max-height: min(54dvh, 29rem);
+  overflow: auto;
+  padding: .65rem;
+  border: 1px solid #a18559;
+  border-radius: 4px;
+  background: var(--armour-panel);
+  box-shadow: 0 0 0 3px #1a1712, 0 5px 25px #000b;
+}
+.terminal-tools-content .volkus-rules-panel { margin: 0; }
+
+.frontline-terminal .board, .armour-deploy .board {
+  color: var(--armour-text);
+  border-color: #94836a;
+  border-radius: 2px;
+  background: radial-gradient(ellipse at 49% 45%, transparent 43%, #16130e51 100%), var(--concrete) 0 0 / 224px;
+  box-shadow: 0 0 0 1px #171510, 0 0 0 3px #6c5b47, 0 0 0 5px #15130f, 0 4px 16px #0a0908a6;
+}
+.frontline-terminal .grid-bg, .armour-deploy .grid-bg {
+  opacity: .76;
+  background-image: linear-gradient(90deg, #271f146b 1px, transparent 1px), linear-gradient(#271f146b 1px, transparent 1px),
+    linear-gradient(90deg, #e5d1a41f 1px, transparent 1px), linear-gradient(#e5d1a41f 1px, transparent 1px);
+  background-size: 20px 20px;
+  background-position: 0 0, 0 0, 1px 0, 0 1px;
+}
+.frontline-terminal .scenery-footprint, .armour-deploy .scenery-footprint {
+  border: 1px solid #635846;
+  border-radius: 1px;
+  background: linear-gradient(#352c2354, #16120ed4), var(--masonry) center / 125px;
+  box-shadow: inset 0 0 0 2px #0007, 4px 6px 5px #1a160fc4, 6px 8px 11px #231b1378;
+}
+.frontline-terminal .scenery-footprint.stronghold, .armour-deploy .scenery-footprint.stronghold {
+  background: linear-gradient(#29241d89, #1e1915c7), var(--tread) 0 0 / 110px;
+}
+.frontline-terminal .board-elevated .scenery-footprint { background: transparent; }
+.frontline-terminal .board-elevated .platform-surface {
+  background: linear-gradient(135deg, #d8b58617, #150e0970), var(--tread) 0 0 / 100px;
+  border: 2px solid #a9916b;
+  border-radius: 1px;
+  box-shadow: inset 0 0 0 2px #392d2399, 3px 5px 1px #2c231c, 6px 9px 7px #1b1511b8;
+}
+.frontline-terminal .platform-surface .platform-height-label { background: #201e19; border-color: #c39d65; }
+.frontline-terminal .terrain.blocking:not(.doorway), .armour-deploy .terrain.blocking:not(.doorway) {
+  background: linear-gradient(140deg, #e8d8b94d, #736a5355 42%, #2f251ecc), var(--masonry) center / 61px;
+  border-color: #a59880;
+  box-shadow: inset 0 1px #ffffdc47, 1px 2px #463d32, 4px 5px 3px #251e17ac, 5px 7px 7px #211a136f;
+  border-radius: 1.5px;
+}
+.frontline-terminal .terrain.cover:not(.doorway), .armour-deploy .terrain.cover:not(.doorway) {
+  background: linear-gradient(#3331232b, #2b26167d), var(--masonry) center / 95px;
+  border: 1px solid #8b8169;
+  box-shadow: 2px 4px 4px #17130fbd, inset 0 0 0 1px #211d19;
+}
+.frontline-terminal .scenery-footprint span, .armour-deploy .scenery-footprint span {
+  background: #211d16e8;
+  border-color: #9c8664;
+  color: #f2e7d0;
+}
+.frontline-terminal .rangedot { fill: #ffe1a306; stroke: #dfb6758c; stroke-width: 1px; }
+.frontline-terminal .los-verdict-line { filter: drop-shadow(0 0 2px #eed19b7a); }
+.frontline-terminal .token, .armour-deploy .token {
+  background: #2c2117;
+  outline: 1px solid var(--side-a);
+  box-shadow: 0 2px 0 1px #16120e, 0 3px 7px 2px #18130dbd;
+}
+.frontline-terminal .token.b, .armour-deploy .token.b { outline-color: var(--side-b); }
+.frontline-terminal .token.sel { outline: 2px solid #ffce6f; box-shadow: 0 0 3px 1px #fff1b5, 0 0 11px 3px #eda344af; }
+.frontline-terminal .token-height { border-color: #cba669; background: #24201bee; color: #ffe7b4; }
+.frontline-terminal .token.on-ground .token-height { background: #1d1c19e8; border-color: #b5a894; color: #e9ddc5; }
+.frontline-terminal .token.shot-target { outline-color: #9cedf1; box-shadow: 0 0 10px #68dceabb; }
+.armour-deploy .board-dropzone.a { fill: #ce882756; }
+.armour-deploy .board-dropzone.b { fill: #3698ad63; }
+.armour-deploy .objective-diamond, .frontline-terminal .objective-diamond { background: #24211b; color: #fff4d8; }
+.armour-deploy .objective-diamond { transform: none; border-radius: 50%; }
+.armour-deploy .objective-diamond span { transform: none; }
+
+@media (min-width: 800px) {
+  .frontline-terminal { overflow: hidden; }
+}
+@media (max-width: 1150px) {
+  .frontline-terminal .ss-readouts .ss-item:nth-child(2), .frontline-terminal .team-resources span { font-size: .66rem; }
+  .frontline-terminal .terminal-command .action-bar { grid-template-columns: 11rem minmax(0,1fr) auto; }
+  .frontline-terminal .terminal-command .action-chip { padding-inline: .43rem; }
+  .frontline-terminal .team-panel { padding: 5px; }
+  .frontline-terminal .team-identity > img { width: 29px; height: 29px; flex-basis: 29px; }
+  .frontline-terminal .unit-select img { width: 32px; height: 32px; }
+  .frontline-terminal .unit-wounds small { display: block; }
+  .frontline-terminal .team-heading { min-height: 56px; }
+  .frontline-terminal .unit-info strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .frontline-terminal .unit-wounds { font-size: .88rem; }
+}
+@media (max-width: 799px) {
+  .frontline-terminal { overflow: visible; flex: none; }
+  .frontline-terminal .play-main { grid-template: auto auto / repeat(2,minmax(0,1fr)); }
+  .frontline-terminal .play-center-col { grid-area: 1 / 1 / 2 / 3; }
+  .frontline-terminal .play-left-col { grid-area: 2 / 1; }
+  .frontline-terminal .play-right-col { grid-area: 2 / 2; }
+  .frontline-terminal .board-viewport { height: clamp(235px, 58vw, 480px); flex: none; }
+  .frontline-terminal .team-list { max-height: 17rem; overflow: auto; }
+  .frontline-terminal .status-strip { display: grid !important; grid-template-columns: 1fr auto; }
+  .frontline-terminal .ss-prompt { grid-row: 2; grid-column: 1 / -1; text-align: left !important; }
+  .frontline-terminal .ss-readouts { flex-wrap: wrap; }
+  .frontline-terminal .terminal-command { position: sticky; bottom: 0; min-height: 64px; }
+  .frontline-terminal .terminal-command .action-bar { grid-template-columns: 1fr; gap: 4px; }
+  .frontline-terminal .terminal-command .ab-actions { display: flex; justify-content: flex-start; }
+  .terminal-idle { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 4px; }
+}
+@media (max-width: 460px) {
+  .frontline-terminal .terminal-masthead { grid-template-columns: 1fr auto; padding: 3px 8px; }
+  .frontline-terminal .terminal-masthead > p { display: none; }
+  .frontline-terminal .ss-controls button { padding-inline: 5px !important; }
+  .frontline-terminal .ss-item.vp, .frontline-terminal .ss-readouts .ss-item:nth-child(2) { display: none; }
+  .frontline-terminal .unit-select img { width: 26px; height: 26px; }
+  .frontline-terminal .unit-wounds { font-size: .85rem; }
+}
+
+.armour-deploy {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px;
+  background: var(--armour-frame);
+  border: 1px solid var(--armour-edge);
+  box-shadow: var(--armour-inset);
+}
+.app:has(.armour-deploy, .armour-roster) .topbar {
+  background: linear-gradient(#0009, #000d), url('./terminal-materials/gunmetal.jpg') center / 340px;
+  border-color: #6a5c48;
+}
+.app:has(.armour-deploy, .armour-roster) .journey { background: #191816; border-color: #5d4f3d; }
+.armour-deploy .deploy-masthead {
+  display: grid;
+  grid-template-columns: 1fr minmax(0, 2.3fr) 1fr;
+  align-items: center;
+  gap: .4rem;
+  padding: 5px 14px;
+  border: 1px solid var(--armour-edge);
+  background: var(--armour-corners), var(--armour-frame);
+  box-shadow: var(--armour-inset);
+}
+.armour-deploy .pushbar, .armour-deploy .deploy-feedback, .armour-deploy .deploy-map-toolbar {
+  margin: 0;
+  background: var(--armour-panel);
+  border-color: var(--armour-edge);
+  color: var(--armour-text);
+}
+.armour-deploy .deploy-field { position: relative; min-width: 0; }
+.armour-deploy .deploy-board-scroll { overflow: auto; padding: 5px; border-radius: 3px; background: var(--armour-panel); }
+.armour-deploy .deploy-board-size { margin-inline: auto; }
+.armour-deploy .deploy-field-side.zone-left, .armour-deploy .deploy-field-side.zone-top, .armour-deploy .deploy-field-side.zone-bottom {
+  left: max(12px, calc((100% - var(--field-width)) / 2 + 8px));
+}
+.armour-deploy .deploy-field-side.zone-right { right: max(12px, calc((100% - var(--field-width)) / 2 + 8px)); }
+.armour-deploy .deploy-field-side.zone-left, .armour-deploy .deploy-field-side.zone-right { top: calc(12px + var(--zone-offset)); }
+.armour-deploy .deploy-field-side.zone-bottom { top: auto; bottom: 12px; }
+.deploy-field-side {
+  position: absolute;
+  top: 12px;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: .38rem;
+  padding: 3px 12px;
+  border: 1px solid var(--side-a);
+  border-radius: 2px;
+  background: var(--armour-panel);
+  box-shadow: var(--armour-inset);
+  pointer-events: none;
+}
+.deploy-field-side.b { border-color: var(--side-b); }
+.deploy-field-side img { width: 28px; height: 28px; object-fit: contain; }
+.deploy-field-side small { color: var(--armour-muted); }
+.armour-deploy .deploy-tray {
+  order: 2;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px;
+  min-width: 0;
+  border: 1px solid var(--armour-edge);
+  background: var(--armour-corners), var(--armour-frame);
+  box-shadow: var(--armour-inset);
+}
+.armour-deploy .deploy-picker {
+  --tray-trim: var(--side-a);
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  padding: 6px;
+  border: 1px solid #745e44;
+  border-radius: 3px;
+  background: var(--armour-panel);
+}
+.armour-deploy .deploy-picker.b { --tray-trim: var(--side-b); }
+.armour-deploy .deploy-picker-heading { margin-bottom: 6px; color: var(--armour-text); }
+.armour-deploy .deploy-picker-list { display: flex; gap: 7px; flex-wrap: nowrap; overflow-x: auto; padding: 2px; }
+.armour-deploy .deploy-operative {
+  display: grid;
+  grid-template: auto auto auto / 1fr;
+  justify-items: center;
+  align-content: center;
+  flex: 0 0 clamp(86px, 9vw, 128px);
+  min-width: 0;
+  gap: 2px;
+  padding: 4px 6px;
+  background: var(--armour-panel);
+  color: var(--armour-text);
+}
+.armour-deploy .deploy-operative img { width: 40px; height: 40px; border-radius: 50%; border: 2px solid var(--tray-trim); object-fit: cover; }
+.armour-deploy .deploy-operative span { min-width: 0; width: 100%; text-align: center; font-size: .7rem; color: var(--armour-text); }
+.armour-deploy .deploy-operative small { color: var(--armour-muted); font-size: .64rem; }
+.armour-deploy .deploy-operative.is-selected { border-color: #ffc169; box-shadow: 0 0 7px #ffd16a61; }
+.armour-deploy .deploy-actions { flex: 0 0 auto; width: max-content; max-width: 100%; margin: 0; }
+.armour-deploy .deploy-action-buttons { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 5px; }
+.armour-deploy .deploy-action-buttons button { min-height: 34px; padding: .34rem .55rem; font-size: .76rem; }
+.armour-deploy .deploy-reference { order: 3; padding: .3rem .65rem; font-size: .78rem; color: var(--armour-muted); }
+.armour-deploy .deploy-reference summary { cursor: pointer; }
+
+.app .main-content:has(.armour-roster) { background: #171511; }
+.armour-roster { min-height: 100%; background: var(--armour-panel); }
+.armour-roster .roster-intro, .armour-roster .builder-heading {
+  padding: 14px 18px;
+  border: 1px solid var(--armour-edge);
+  border-radius: 3px;
+  background: var(--armour-corners), var(--armour-frame);
+  box-shadow: var(--armour-inset);
+}
+.armour-roster .roster-intro h2, .armour-roster .builder-heading h3 {
+  color: var(--armour-text);
+  font-family: Georgia, 'Songti SC', 'SimSun', serif;
+  letter-spacing: .035em;
+}
+.armour-roster .roster-intro .eyebrow { color: var(--armour-gold); }
+.armour-roster :is(.enter-gate, .legality, .roster-rule-mode, .roster-rule-section) {
+  border-color: var(--armour-edge);
+  border-radius: 3px;
+  background-color: #24211c;
+}
+.dossier-heading { display: flex; gap: .7rem; align-items: center; }
+.dossier-heading img { width: 48px; height: 48px; object-fit: contain; }
+.armour-roster .dossier-layout {
+  display: grid;
+  grid-template-columns: minmax(150px, 23%) minmax(0,1fr);
+  align-items: start;
+  gap: 6px;
+  padding: 5px;
+  border: 1px solid var(--armour-edge);
+  border-radius: 3px;
+  background: var(--armour-frame);
+}
+.armour-roster .dossier-index {
+  display: grid;
+  gap: 4px;
+  padding: 5px;
+  border: 1px solid #685941;
+  border-radius: 3px;
+  background: var(--armour-panel);
+}
+.armour-roster .dossier-index button {
+  display: grid;
+  grid-template-columns: 48px minmax(0,1fr) auto;
+  align-items: center;
+  gap: 6px;
+  min-height: 48px;
+  padding: 3px 6px 3px 3px;
+  text-align: left;
+  border: 1px solid #6a5a42;
+  border-radius: 3px;
+  background: linear-gradient(135deg, #3e332772, #1b1813cc), var(--iron) center / 240px;
+  color: var(--armour-text);
+  font-size: .78rem;
+}
+.armour-roster .dossier-index img { width: 48px; height: 45px; object-fit: cover; border: 1px solid #786144; }
+.armour-roster .dossier-index button b { color: #ffce76; }
+.armour-roster .dossier-index button[aria-pressed='true'] {
+  border-color: #ffc661;
+  box-shadow: inset 0 0 8px #ad692f5c, 0 0 7px #ae712e68;
+}
+.armour-roster .dossier-card-slot { display: block; }
+.armour-roster .dossier-card-slot .recruit-card {
+  display: grid;
+  grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr);
+  min-height: 332px;
+  border: 1px solid #857051;
+  border-radius: 3px;
+  background: var(--armour-panel);
+  box-shadow: inset 0 0 0 2px #171510;
+}
+.armour-roster .dossier-card-slot .recruit-card.recruited { border-color: #e5a854; box-shadow: 0 0 9px #cd7e4047; }
+.armour-roster .dossier-card-slot .recruit-portrait {
+  height: 100%;
+  min-height: 332px;
+  border-right: 1px solid #9b805a;
+  background: radial-gradient(ellipse at 35% 30%, #6b4931, transparent 90%), var(--iron);
+}
+.armour-roster .dossier-card-slot .recruit-portrait img { object-fit: cover; object-position: 50% 38%; }
+.armour-roster .dossier-card-slot .recruit-portrait::after { background: linear-gradient(0deg, #14120ffb, #1a130d22 28%, transparent 70%, #16140ecc); }
+.armour-roster .dossier-card-slot .recruit-role, .armour-roster .dossier-card-slot .recruit-status, .armour-roster .recruit-add-one { border-radius: 3px; }
+.armour-roster .dossier-card-slot .recruit-title h4 { font-family: Georgia, 'Songti SC', 'SimSun', serif; color: var(--armour-text); }
+.armour-roster .dossier-details { min-width: 0; padding: 6px; }
+.armour-roster .dossier-details .recruit-stats { background: #211d17; border: 1px solid #846c4c; border-radius: 3px; }
+.armour-roster .dossier-details .recruit-stats div { border-color: #6d5a40; }
+.armour-roster .dossier-details .recruit-stats :is(dt, small, .recruit-count-note) { color: var(--armour-muted); }
+.armour-roster .dossier-details .recruit-stats dd { color: #edbb70; font-family: Georgia, serif; }
+.armour-roster .dossier-details .recruit-body { padding: 7px 2px; }
+.armour-roster .dossier-weapons { display: grid; gap: 5px; margin: 7px 0; }
+.armour-roster .dossier-weapons section {
+  display: grid;
+  grid-template-columns: 3.2rem minmax(0,1fr);
+  align-items: center;
+  min-height: 48px;
+  border: 1px solid #896f4c;
+  border-radius: 3px;
+  background: linear-gradient(#211a12b8, #211a12d4), var(--iron);
+}
+.armour-roster .dossier-weapons h5 {
+  margin: 0;
+  padding: 4px;
+  color: #e7cda2;
+  text-align: center;
+  font-family: Georgia, 'Songti SC', 'SimSun', serif;
+  font-size: .9rem;
+}
+.armour-roster .dossier-weapons section > div { display: grid; padding: 5px 7px; border-left: 1px solid #715d44; font-size: .76rem; }
+.armour-roster .dossier-weapons section > div > div { display: flex; justify-content: space-between; align-items: center; gap: .35rem; }
+.armour-roster .dossier-weapons b { color: var(--armour-cold); font-size: 1.18rem; font-family: Georgia, serif; }
+.armour-roster .dossier-details :is(.recruit-member details, .recruit-weapon-step, .recruit-weapon-group, .recruit-weapon-choice) {
+  color: var(--armour-text);
+  border-color: #80694a;
+  border-radius: 3px;
+  background-color: #262019;
+}
+.frontline-terminal .dm-floating-btn { bottom: 92px !important; }
+.frontline-terminal .status-strip.a, .frontline-terminal .status-strip.b {
+  background: var(--armour-panel) !important;
+  border-color: var(--armour-edge);
+  padding: 4px 8px !important;
+}
+.frontline-terminal .board-elevated .token.a { border-color: var(--side-a); }
+.frontline-terminal .board-elevated .token.b { border-color: var(--side-b); }
+.frontline-terminal .board-elevated .token.on-upper .token-height { background: #292018; color: #ffdda9; }
+.frontline-terminal .team-heading .team-identity strong { font-size: .91rem; }
+.armour-roster .dossier-index img { border-radius: 50%; }
+.armour-roster .dossier-card-slot .recruit-portrait img { transform: scale(1.21); }
+.armour-roster .dossier-card-slot :is(.recruit-role,.recruit-status,.recruit-add-one) {
+  background: #211a13;
+  border: 1px solid #9d7d52;
+  color: var(--armour-text);
+}
+.armour-roster .dossier-card-slot .recruit-status[aria-pressed='true'] { background: #c78d43; color: #17110d; }
+
+@media (max-width: 1020px) {
+  .armour-deploy .deploy-operative { flex-basis: 85px; }
+}
+@media (max-width: 680px) {
+  .armour-deploy .deploy-tray { flex-direction: column; align-items: stretch; }
+  .armour-deploy .deploy-actions { width: auto; }
+  .armour-deploy .deploy-masthead { grid-template-columns: 1fr; }
+  .armour-deploy .deploy-masthead > :is(p,span) { display: none; }
+  .deploy-field-side small { display: none; }
+  .deploy-field-side { top: 8px; padding: 2px 4px; }
+  .deploy-field-side img { width: 20px; height: 20px; }
+  .armour-roster .dossier-layout { grid-template-columns: minmax(0, 1fr); }
+  .armour-roster .dossier-index { display: flex; overflow-x: auto; }
+  .armour-roster .dossier-index button { flex: 0 0 111px; grid-template-columns: 27px 1fr; }
+  .armour-roster .dossier-index button img { width: 27px; height: 30px; }
+  .armour-roster .dossier-index button b { grid-column: 2; }
+  .armour-roster .dossier-card-slot .recruit-card { grid-template-columns: minmax(0, 1fr); }
+  .armour-roster .dossier-card-slot .recruit-portrait { height: 240px; min-height: 0; border-right: 0; }
+}
+
+/* Opening faction selection */
+.armour-roster .roster-intro {
+  padding-block: 12px;
+  margin-bottom: 12px;
+}
+.armour-roster .roster-intro h2 { margin: 3px 0 5px; }
+.armour-roster .roster-intro p { margin: 0; color: var(--armour-muted); }
+.armour-roster .side-toggle {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  margin-bottom: 0;
+}
+.armour-roster .side-toggle .side-btn {
+  --side-trim: var(--side-a);
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: .55rem;
+  min-width: 0;
+  min-height: 56px;
+  padding: .42rem .7rem;
+  border: 1px solid #76634a;
+  border-radius: 3px;
+  background: var(--armour-panel);
+  box-shadow: var(--armour-inset);
+  text-align: left;
+  color: var(--armour-text);
+}
+.armour-roster .side-toggle .side-btn.b { --side-trim: var(--side-b); }
+.armour-roster .side-toggle .side-btn:is(.active,:hover) { border-color: var(--side-trim); }
+.armour-roster .side-toggle .side-btn.active {
+  background: radial-gradient(ellipse at 7% 65%, color-mix(in srgb, var(--side-trim) 25%, transparent), transparent 55%), var(--armour-panel);
+  box-shadow: inset 3px 0 var(--side-trim), var(--armour-inset);
+}
+.armour-roster .side-btn img { flex: 0 0 auto; width: 32px; height: 32px; object-fit: contain; }
+.armour-roster .side-btn .side-btn-name { min-width: 0; display: grid; gap: 1px; }
+.armour-roster .side-btn-name strong { color: var(--side-trim); }
+.armour-roster .side-btn-name > span { color: var(--armour-muted); font-size: .8rem; overflow-wrap: anywhere; }
+.armour-roster .side-btn .dot { margin-left: auto; flex: 0 0 auto; }
+
+.armour-roster .enter-gate.top, .armour-roster .legality {
+  background: var(--armour-corners), var(--armour-frame);
+  border: 1px solid var(--armour-edge);
+  box-shadow: var(--armour-inset);
+}
+.armour-roster .enter-gate.top { margin: 7px 0 13px; padding: 6px; }
+.armour-roster .enter-gate.top .enter-btn { min-height: 42px; }
+.armour-roster .enter-gate .enter-btn {
+  border: 1px solid #c58b45;
+  border-radius: 3px;
+  background: linear-gradient(#986023, #643612 63%, #41260e);
+  box-shadow: inset 0 0 0 2px #503215, inset 0 0 0 3px #ffe4ab4b;
+  color: #ffe8b7;
+}
+.armour-roster .enter-gate .enter-btn:disabled {
+  background: var(--armour-panel);
+  border-color: #8b7655;
+  color: #ceb994;
+  box-shadow: var(--armour-inset);
+  opacity: .86;
+}
+.armour-roster .legality { padding: .9rem; min-width: 0; }
+.armour-roster .legality h3 {
+  padding-bottom: .55rem;
+  border-bottom: 1px solid #8e745c66;
+  color: var(--armour-text);
+}
+.armour-roster .legality .muted { color: var(--armour-muted); }
+.armour-roster .legality :is(.warn strong,.verdict.warn) { color: #ffad93; }
+.armour-roster .legality :is(.ok strong,.verdict.ok) { color: #bae1a3; }
+
+.armour-roster .faction-grid {
+  padding: 5px;
+  border: 1px solid var(--armour-edge);
+  border-radius: 3px;
+  background: var(--armour-frame);
+  box-shadow: var(--armour-inset);
+}
+.armour-roster .faction-grid-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .6rem;
+  min-height: 40px;
+  padding: 5px 10px;
+  margin-bottom: 5px;
+  border: 1px solid #8a7251;
+  border-radius: 2px;
+  background: var(--armour-corners), var(--armour-panel);
+}
+.armour-roster .faction-grid-heading h3 {
+  margin: 0;
+  font: 700 1.1rem Georgia, 'Songti SC', 'SimSun', serif;
+  color: var(--armour-text);
+}
+.armour-roster .faction-grid-heading span { color: var(--armour-gold); font-size: .8rem; font-weight: 700; }
+.armour-roster .faction-grid .cards {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 126px), 1fr));
+  gap: 5px;
+}
+.armour-roster .faction-card[data-faction] {
+  display: grid;
+  grid-template-rows: auto auto minmax(1.55em, 1fr) 1.25rem;
+  justify-items: center;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: 188px;
+  padding: .65rem .42rem .53rem;
+  border: 1px solid color-mix(in srgb, var(--faction-color) 44%, #494035);
+  border-radius: 3px;
+  background: var(--armour-corners), radial-gradient(ellipse at 50% 26%, rgba(var(--faction-rgb), .19), transparent 68%),
+    var(--faction-pattern), var(--armour-panel);
+  box-shadow: var(--armour-inset);
+  color: var(--armour-text);
+  text-align: center;
+  transform: none;
+}
+.armour-roster .faction-card[data-faction]::before { content: none; }
+.armour-roster .faction-card[data-faction]:is(.sel,:hover:enabled) {
+  border-color: var(--faction-color);
+  box-shadow: inset 0 0 0 2px #16130c, inset 0 0 0 3px rgba(var(--faction-rgb), .36), inset 0 0 14px rgba(var(--faction-rgb), .28);
+  transform: none;
+}
+.armour-roster .faction-card[data-faction].sel {
+  border-color: #ffc465;
+  box-shadow: inset 0 0 0 2px #2a1b0b, inset 0 0 0 3px #fdca7690, inset 0 0 19px #daa05638, 0 0 12px #da9b4f38;
+}
+.armour-roster .faction-card:focus-visible { outline: 2px solid #fff0c9; outline-offset: 2px; }
+.armour-roster .faction-card .faction-emblem-plate {
+  display: grid;
+  place-items: center;
+  width: 74px;
+  height: 74px;
+  margin-top: 1px;
+  background: linear-gradient(155deg, #95816185, #443a30 35%, #161412 70%, #675442);
+  clip-path: polygon(15% 0,85% 0,100% 15%,100% 85%,85% 100%,15% 100%,0 85%,0 15%);
+}
+.armour-roster .faction-emblem-plate::before {
+  content: '';
+  grid-area: 1 / 1;
+  width: 67px;
+  height: 67px;
+  background: radial-gradient(ellipse, rgba(var(--faction-rgb),.24), #15130f 80%), var(--iron) center / 190px;
+  clip-path: inherit;
+}
+.armour-roster .faction-card .faction-emblem {
+  position: static;
+  grid-area: 1 / 1;
+  width: 49px;
+  height: 49px;
+  opacity: 1;
+  transform: none;
+  filter: drop-shadow(0 1px 3px #000) drop-shadow(0 0 6px rgba(var(--faction-rgb),.22));
+}
+.armour-roster .faction-card strong { max-width: none; font: 700 clamp(.95rem, 1.35vw, 1.25rem) Georgia, 'Songti SC', 'SimSun', serif; }
+.armour-roster .faction-description { font-size: .73rem; color: var(--armour-muted); }
+.armour-roster .faction-selected {
+  align-self: end;
+  min-height: 1.2rem;
+  padding: 1px 7px;
+  border: 1px solid #b47e3e;
+  border-radius: 2px;
+  background: #493018;
+  color: #ffe3ad;
+  font-size: .67rem;
+}
+
+@media (max-width: 1000px) {
+  .armour-roster .roster-layout > .legality { width: 100%; }
+}
+@media (max-width: 560px) {
+  .armour-roster .faction-grid .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .armour-roster .faction-card[data-faction] { min-height: 149px; gap: 4px; }
+  .armour-roster .faction-card .faction-emblem-plate { width: 59px; height: 59px; }
+  .armour-roster .faction-emblem-plate::before { width: 53px; height: 53px; }
+  .armour-roster .faction-card .faction-emblem { width: 39px; height: 39px; }
+}

@@ -14,6 +14,8 @@ export interface DamageResolutionPanelProps {
   defRolls?: { nat: number, grade: string }[]
   initialAtkDamage: number
   initialDefDamage: number
+  continues?: boolean
+  overheat?: { hit: number; roll: number | null; damage: number; onRecord: (roll: number) => boolean }
   onConfirm: (result: {
     atkDamage: number
     defDamage: number
@@ -34,6 +36,8 @@ export function DamageResolutionPanel({
   defRolls = [],
   initialAtkDamage,
   initialDefDamage,
+  continues,
+  overheat,
   onConfirm,
   onCancel
 }: DamageResolutionPanelProps) {
@@ -72,7 +76,7 @@ export function DamageResolutionPanel({
     markers: string[],
     side: 'atk' | 'def'
   ) => {
-    const finalWounds = Math.max(0, portrait.currentWounds - damage)
+    const finalWounds = Math.max(0, portrait.currentWounds - damage - (side === 'atk' ? overheat?.damage ?? 0 : 0))
     const themeColor = portrait.themeColorRgb ? `rgb(${portrait.themeColorRgb})` : (side === 'atk' ? '#ff5a00' : '#4ade80')
     return (
       <div className={`damage-side ${damage > 0 ? 'has-damage' : ''}`} style={{ flex: 1, minWidth: 0, background: '#222', borderRadius: '12px', padding: '12px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '12px', border: `2px solid ${themeColor}` }}>
@@ -138,6 +142,20 @@ export function DamageResolutionPanel({
       <div className="damage-resolution-card" style={{ width: '95vw', maxWidth: '850px', backgroundColor: '#1a1a1a', borderRadius: '12px', padding: '20px', display: 'flex', flexDirection: 'column', gap: '16px', border: '1px solid #444', boxShadow: '0 8px 32px rgba(0,0,0,0.8)' }}>
         
         <h2 style={{ margin: 0, color: '#fff', textAlign: 'center', fontSize: '1.5rem' }}>{t.confirmCasualties}</h2>
+        {overheat && (
+          <div className="overheat-check">
+            {overheat.roll === null ? (
+              <>
+                <strong>{locale === 'zh' ? `过热 · 命中 ${overheat.hit}+。掷一枚 D6 并录入点数。` : `Hot · Hit ${overheat.hit}+. Roll one D6 and enter the result.`}</strong>
+                <div className="overheat-die-options">
+                  {[1, 2, 3, 4, 5, 6].map(roll => <button type="button" key={roll} onClick={() => overheat.onRecord(roll)}>{roll}</button>)}
+                </div>
+              </>
+            ) : (
+              <strong role="status">{locale === 'zh' ? `过热 D6 = ${overheat.roll} · 命中 ${overheat.hit}+ · 攻击方自伤 ${overheat.damage}` : `Hot D6 = ${overheat.roll} · Hit ${overheat.hit}+ · Attacker takes ${overheat.damage}`}</strong>
+            )}
+          </div>
+        )}
         
         <div className="damage-sides" style={{ display: 'flex', gap: '16px', flexWrap: 'wrap' }}>
           {renderSide(attackerPortrait, atkDamage, setAtkDamage, atkNats, atkRolls, atkMarkers, 'atk')}
@@ -145,8 +163,8 @@ export function DamageResolutionPanel({
         </div>
 
         <div style={{ display: 'flex', gap: '16px', marginTop: '8px' }}>
-          <button className="primary" style={{ flex: 2, padding: '16px', fontSize: '1.2rem', fontWeight: 'bold' }} onClick={() => onConfirm({ atkDamage, defDamage, atkMarkers, defMarkers })}>
-            {t.confirmResult}
+          <button className="primary" disabled={overheat?.roll === null} style={{ flex: 2, padding: '16px', fontSize: '1.2rem', fontWeight: 'bold' }} onClick={() => onConfirm({ atkDamage, defDamage, atkMarkers, defMarkers })}>
+            {continues ? (locale === 'zh' ? '确认并结算下一目标' : 'Confirm and resolve next target') : t.confirmResult}
           </button>
           <button className="secondary" style={{ flex: 1, padding: '16px', fontSize: '1.2rem' }} onClick={onCancel}>
             {t.undoAction}

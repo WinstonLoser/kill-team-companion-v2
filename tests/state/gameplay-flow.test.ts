@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest'
-import { useMatchStore, getMatchOperativeData, combatWeapon, type MatchToken } from '../../src/state/matchStore'
+import { useMatchStore, getMatchOperativeData, combatWeapon, matchHeightMode, type MatchToken } from '../../src/state/matchStore'
 import { useRosterStore, emptyRoster } from '../../src/state/rosterStore'
 import { buildMatchTokens, canStartMatch } from '../../src/state/setup'
 import { ALL_PACKS } from '../../src/data/packs'
@@ -8,7 +8,7 @@ import { parryAllocation } from '../../src/engine/parry'
 import { runShooting } from '../../src/engine'
 import { ManualDiceSource } from '../../src/dice'
 import type { Weapon } from '../../src/rules'
-import { loadMapPack, mapWithDeploymentMode } from '../../src/data/maps'
+import { heightModeFor, loadMapPack, mapWithDeploymentMode } from '../../src/data/maps'
 import openMap from '../../src/data/packs/maps/open.v1.json'
 import { VOLKUS_MAPS } from '../../src/data/packs/maps/volkus'
 
@@ -31,6 +31,44 @@ function begin() {
 beforeEach(() => {state().reset();useRosterStore.getState().reset()})
 
 describe('Lite 游玩闭环', () => {
+  it('同一沃库斯地图的 Lite 与完整版隔离导入高度及占点判定', () => {
+    teams()
+    const map = VOLKUS_MAPS[0]!
+    const first = buildMatchTokens()[0]!
+    const high = { ...first, side: 'a' as const, placed: true, pos: { x: 20, y: 5 }, height: 3 }
+    const objective = { id: 'floor', pos: high.pos, controlRange: 1 }
+    state().loadMap(map, 'lite')
+    state().initTokens([high])
+    expect(state().tokens[0]?.height).toBe(0)
+    state().moveToken(high.uid, high.pos, 3)
+    expect(state().tokens[0]?.height).toBe(0)
+    expect(state().controlOf(objective)).toBe('a')
+    state().loadMap(map, 'full')
+    state().initTokens([high])
+    expect(matchHeightMode(state())).toBe('elevation')
+    expect(state().controlOf(objective)).toBeNull()
+    expect(state().controlOf({ ...objective, height: 3 })).toBe('a')
+  })
+
+  it('选择赛事任务后仅采用玩家分项登记，回退同时恢复分项与总分', () => {
+    const map = loadMapPack(openMap)
+    state().loadMap(map, 'lite', 'rules', { critOp: 'Sequence Code', tacOps: { a: { type: 'Recon', name: 'A 卡' }, b: { type: 'Security', name: 'B 卡' } } })
+    expect(state().recordMissionScore('a', 'crit', 1)).toBe(false)
+    useMatchStore.setState({ phase: 'play' })
+    expect(state().recordMissionScore('a', 'crit', 1)).toBe(true)
+    expect(state().recordMissionScore('b', 'kill', 1)).toBe(true)
+    state().rewindToSnapshot(state().snapshots.at(-1)!.id)
+    expect(state().missionScores.a.crit).toBe(1)
+    expect(state().missionScores.b.kill).toBe(0)
+    expect(state().vp).toEqual({ a: 1, b: 0 })
+    state().scoreAndEndTP()
+    expect(state().vp).toEqual({ a: 1, b: 0 })
+    useMatchStore.setState({ phase: 'ended', winner: 'A 胜' })
+    expect(state().recordMissionScore('b', 'primary', 1)).toBe(true)
+    expect(state().winner).toBe('平局')
+    expect(state().recordMissionScore('b', 'kill', 1)).toBe(true)
+    expect(state().winner).toBe('B 胜')
+  })
   it('回退撤销上一批及其后落子，保留更早批次并可重新部署', () => {
     teams()
     state().loadMap(loadMapPack(openMap))
@@ -71,7 +109,7 @@ describe('Lite 游玩闭环', () => {
   it('部署中更新地图模板时保留小队与落子', () => {
     teams()
     const current = VOLKUS_MAPS[0]!
-    state().loadMap({ ...mapWithDeploymentMode(current, 'expanded'), version: '1.1.0' }, 'uniform', 'expanded')
+    state().loadMap({ ...mapWithDeploymentMode(current, 'expanded'), version: '1.1.0' }, 'lite', 'expanded')
     state().initTokens(buildMatchTokens())
     const first = state().tokens[0]!
     state().placeToken(first.uid, { x: 5, y: 18 }, 0)
@@ -86,8 +124,8 @@ describe('Lite 游玩闭环', () => {
   })
   it('部署必须先选降落区并放完双方特工，落子后不可改选', () => {
     teams()
-    state().loadMap(loadMapPack(openMap), 'elevation')
-    expect(state().heightMode).toBe('elevation')
+    state().loadMap(loadMapPack(openMap), 'full')
+    expect(heightModeFor(state().rulesMode, state().mapPack)).toBe('uniform')
     state().initTokens(buildMatchTokens())
     state().rollDeployInitiative()
     state().enterStrategy()
